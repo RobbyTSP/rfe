@@ -61,6 +61,7 @@ void Terrain::destroy(const VulkanContext& ctx) {
     }
     chunks_.clear();
     ctx.destroyTexture2D(minimapTex_);
+    ctx.destroyTexture2D(heightmapTex_);
 }
 
 bool Terrain::loadFromTerrarium(const VulkanContext& ctx, const std::string& pngPath) {
@@ -107,15 +108,17 @@ bool Terrain::loadFromTerrarium(const VulkanContext& ctx, const std::string& png
 
     buildChunks(ctx);
     buildMinimapTexture(ctx);
+    buildHeightmapTexture(ctx);
     initLandmarks();
     return true;
 }
 
 float Terrain::microDetail(float x, float z, float demH) const {
-    float n1 = valueNoise(x * 0.045f, z * 0.045f) - 0.5f;
+    float n1 = valueNoise(x * 0.035f, z * 0.035f) - 0.5f;
+    float ridge = 1.0f - std::abs(valueNoise(x * 0.016f + 7.3f, z * 0.016f - 3.1f) * 2.0f - 1.0f);
     float n2 = valueNoise(x * 0.14f + 13.7f, z * 0.14f - 5.1f) - 0.5f;
-    float amp = (demH > 7200.0f) ? 2.2f : 1.4f;
-    return n1 * amp + n2 * 0.45f;
+    float amp = (demH > 6800.0f) ? 6.5f : 3.0f;
+    return n1 * amp + (ridge * ridge - 0.4f) * (demH > 6200.0f ? 8.0f : 3.5f) + n2 * 0.65f;
 }
 
 float Terrain::sampleDemHeight(float x, float z) const {
@@ -184,7 +187,7 @@ glm::vec2 Terrain::worldToNormalizedUV(float x, float z) const {
 
 void Terrain::buildChunks(const VulkanContext& ctx) {
     constexpr int kChunks = 8;
-    constexpr int kStep = 128;
+    constexpr int kStep = 192; // Subdivided 1536x1536 mesh (~22.5m vertex spacing) for sharp 3D ridges
 
     struct Vertex {
         glm::vec3 pos;
@@ -204,6 +207,9 @@ void Terrain::buildChunks(const VulkanContext& ctx) {
         }
     }
 
+    const float chunkWorldSize = worldSize_ / static_cast<float>(kChunks);
+    const float stepMeters = chunkWorldSize / static_cast<float>(kStep);
+
     chunks_.reserve(kChunks * kChunks);
     for (int cz = 0; cz < kChunks; ++cz) {
         for (int cx = 0; cx < kChunks; ++cx) {
@@ -211,21 +217,15 @@ void Terrain::buildChunks(const VulkanContext& ctx) {
             std::vector<Vertex> verts((kStep + 1) * (kStep + 1));
             glm::vec3 mn(1e9f), mx(-1e9f);
 
-            for (int gz = 0; gz <= kStep; ++gz) {
-                int py = std::min(cz * kStep + gz, height_ - 1);
-                for (int gx = 0; gx <= kStep; ++gx) {
-                    int px = std::min(cx * kStep + gx, width_ - 1);
-                    float wx = (static_cast<float>(px) - originPx_) * metersPerPixel_;
-                    float wz = (static_cast<float>(py) - originPy_) * metersPerPixel_;
-                    float wy = heights_[static_cast<size_t>(py) * width_ + px];
+            float startX = (static_cast<float>(cx) * chunkWorldSize) - originPx_ * metersPerPixel_;
+            float startZ = (static_cast<float>(cz) * chunkWorldSize) - originPy_ * metersPerPixel_;
 
-                    int pxL = std::max(px - 1, 0), pxR = std::min(px + 1, width_ - 1);
-                    int pyD = std::max(py - 1, 0), pyU = std::min(py + 1, height_ - 1);
-                    float hL = heights_[static_cast<size_t>(py) * width_ + pxL];
-                    float hR = heights_[static_cast<size_t>(py) * width_ + pxR];
-                    float hD = heights_[static_cast<size_t>(pyD) * width_ + px];
-                    float hU = heights_[static_cast<size_t>(pyU) * width_ + px];
-                    glm::vec3 normal = glm::normalize(glm::vec3(hL - hR, 2.0f * metersPerPixel_, hD - hU));
+            for (int gz = 0; gz <= kStep; ++gz) {
+                float wz = startZ + static_cast<float>(gz) * stepMeters;
+                for (int gx = 0; gx <= kStep; ++gx) {
+                    float wx = startX + static_cast<float>(gx) * stepMeters;
+                    float wy = sampleHeight(wx, wz);
+                    glm::vec3 normal = sampleNormal(wx, wz);
 
                     Vertex v{glm::vec3(wx, wy, wz), normal};
                     verts[gz * (kStep + 1) + gx] = v;
@@ -277,6 +277,16 @@ void Terrain::buildMinimapTexture(const VulkanContext& ctx) {
         }
     }
     ctx.createTexture2D(M, M, rgba.data(), minimapTex_);
+}
+
+void Terrain::buildHeightmapTexture(const VulkanContext& ctx) {
+    std::vector<uint16_t> r16(static_cast<size_t>(width_) * height_);
+    float span = std::max(1.0f, maxElev_ - minElev_);
+    for (size_t i = 0; i < heights_.size(); ++i) {
+        float t = std::clamp((heights_[i] - minElev_) / span, 0.0f, 1.0f);
+        r16[i] = static_cast<uint16_t>(t * 65535.0f + 0.5f);
+    }
+    ctx.createTexture2D_R16(static_cast<uint32_t>(width_), static_cast<uint32_t>(height_), r16.data(), heightmapTex_);
 }
 
 void Terrain::initLandmarks() {

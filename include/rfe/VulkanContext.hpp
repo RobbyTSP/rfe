@@ -47,6 +47,7 @@ public:
     bool uploadDeviceBuffer(const void* data, VkDeviceSize size, VkBufferUsageFlags usage, Buffer& outBuf) const;
 
     bool createTexture2D(uint32_t w, uint32_t h, const void* rgbaData, Texture2D& outTex) const;
+    bool createTexture2D_R16(uint32_t w, uint32_t h, const uint16_t* r16Data, Texture2D& outTex) const;
     void updateTexture2D(Texture2D& tex, uint32_t w, uint32_t h, const void* rgbaData) const;
     void destroyTexture2D(Texture2D& tex) const;
 

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(RocollyFoxyEngine VERSION 0.1.0 LANGUAGES CXX)
+project(RocollyFoxyEngine VERSION 0.1.5 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -14,6 +14,8 @@ pkg_check_modules(STB REQUIRED stb)
 
 find_program(SLANGC_EXECUTABLE slangc REQUIRED)
 
+set(RFE_SHADER_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/shaders CACHE INTERNAL "RFE Slang module directory")
+
 # Reusable CMake helper for any game using RFE to compile .slang -> SPIR-V
 function(rfe_compile_slang_shaders TARGET_NAME OUT_DIR)
     file(MAKE_DIRECTORY ${OUT_DIR})
@@ -24,9 +26,9 @@ function(rfe_compile_slang_shaders TARGET_NAME OUT_DIR)
         set(OUT_FRAG ${OUT_DIR}/${SHADER_NAME}_frag.spv)
         add_custom_command(
             OUTPUT ${OUT_VERT} ${OUT_FRAG}
-            COMMAND ${SLANGC_EXECUTABLE} ${SLANG_FILE} -target spirv -entry vertMain -o ${OUT_VERT}
-            COMMAND ${SLANGC_EXECUTABLE} ${SLANG_FILE} -target spirv -entry fragMain -o ${OUT_FRAG}
-            DEPENDS ${SLANG_FILE}
+            COMMAND ${SLANGC_EXECUTABLE} ${SLANG_FILE} -I ${RFE_SHADER_INCLUDE_DIR} -target spirv -entry vertMain -o ${OUT_VERT}
+            COMMAND ${SLANGC_EXECUTABLE} ${SLANG_FILE} -target spirv -I ${RFE_SHADER_INCLUDE_DIR} -entry fragMain -o ${OUT_FRAG}
+            DEPENDS ${SLANG_FILE} ${RFE_SHADER_INCLUDE_DIR}/rfe_raymarch.slang
             COMMENT "[RFE Slang] ${SHADER_NAME}.slang -> SPIR-V"
             VERBATIM
         )
@@ -58,7 +60,7 @@ target_compile_definitions(rfe_engine PUBLIC
     GLM_FORCE_DEPTH_ZERO_TO_ONE
     RFE_VERSION_MAJOR=0
     RFE_VERSION_MINOR=1
-    RFE_VERSION_PATCH=0
+    RFE_VERSION_PATCH=5
 )
 
 target_link_libraries(rfe_engine PUBLIC

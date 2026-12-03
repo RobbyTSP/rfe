@@ -1,12 +1,16 @@
-# RFE — Rocolly Foxy Engine (Beta 0.1)
+# RFE — Rocolly Foxy Engine (Beta 0.1.5)
 
-A lightweight, native **C++20 / Vulkan 1.2 / Slang (`slangc`) / SDL2** 3D game engine designed for massive 1:1 scale open-world terrain, procedural audio, and high-performance rendering.
+A lightweight, native **C++20 / Vulkan 1.2 / Slang (`slangc`) / SDL2** 3D game engine designed for massive 1:1 scale open-world terrain, native raymarching/shadow raytracing, procedural audio, and high-performance rendering.
 
-## Features (Beta 0.1)
+## Features (Beta 0.1.5)
 
-- **Vulkan 1.2 Core (`rfe::VulkanContext`)**: Swapchain management, D32 depth buffer, 2 frames-in-flight, device-local staging buffer & texture uploads, negative-viewport Y-up projection.
-- **Slang Shader Pipeline (`rfe_compile_slang_shaders`)**: CMake helper to compile `.slang` shaders directly to SPIR-V via `slangc`.
-- **1:1 Terrarium DEM Terrain (`rfe::Terrain`)**: Decodes Mapzen Terrarium PNGs into 64 frustum-culled Vulkan chunks with bilinear + micro-detail height/normal/slope sampling and a 512×512 hypsometric contour minimap.
+- **Vulkan 1.2 Core (`rfe::VulkanContext`)**: Swapchain management, D32 depth buffer, 2 frames-in-flight, device-local staging buffer, `R16_UNORM` & `RGBA8` texture uploads, negative-viewport Y-up projection.
+- **Native Raymarching & Shadow Tracing (`shaders/rfe_raymarch.slang`)**:
+  - `rfeTraceTerrainShadow`: GPU heightfield raytraced soft mountain shadows.
+  - `rfeRaymarchVolumetricSun`: Volumetric sunbeams (god rays) & Mie atmospheric scattering.
+  - `rfeRaymarchSky`: Rayleigh + Mie solar disc & sky scattering.
+- **Slang Shader Pipeline (`rfe_compile_slang_shaders`)**: CMake helper to compile `.slang` shaders directly to SPIR-V via `slangc` with `import rfe_raymarch;` support.
+- **1:1 Terrarium DEM Terrain (`rfe::Terrain`)**: Decodes Mapzen Terrarium PNGs into 64 frustum-culled Vulkan chunks, exports a GPU `R16_UNORM` heightmap for raytracing, and builds a 512×512 hypsometric contour minimap.
 - **Zero-Stall HUD (`rfe::HudRenderer`)**: Pre-baked `SDL2_ttf` ASCII glyph atlas rendered via push constants.
 - **Procedural Audio (`rfe::AudioEngine`)**: Lock-free 44.1 kHz stereo SDL2 synthesizer.
 

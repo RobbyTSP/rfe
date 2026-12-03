@@ -45,7 +45,14 @@ public:
 
     const std::vector<Landmark>& landmarks() const { return landmarks_; }
     const Texture2D& minimapTexture() const { return minimapTex_; }
+    const Texture2D& heightmapTexture() const { return heightmapTex_; }
     float worldHalfSize() const { return worldSize_ * 0.5f; }
+    float worldSize() const { return worldSize_; }
+    float metersPerPixel() const { return metersPerPixel_; }
+    float originPx() const { return originPx_; }
+    float originPy() const { return originPy_; }
+    float minElev() const { return minElev_; }
+    float maxElev() const { return maxElev_; }
 
 private:
     int width_ = 0;
@@ -60,10 +67,12 @@ private:
     std::vector<float> heights_;
     std::vector<TerrainChunk> chunks_;
     Texture2D minimapTex_;
+    Texture2D heightmapTex_;
     std::vector<Landmark> landmarks_;
 
     void buildChunks(const VulkanContext& ctx);
     void buildMinimapTexture(const VulkanContext& ctx);
+    void buildHeightmapTexture(const VulkanContext& ctx);
     void initLandmarks();
     float microDetail(float x, float z, float demH) const;
 };
