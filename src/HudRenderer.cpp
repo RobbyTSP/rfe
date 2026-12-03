@@ -1,0 +1,294 @@
+#include "rfe/HudRenderer.hpp"
+#include <SDL2/SDL_ttf.h>
+#include <glm/gtc/matrix_transform.hpp>
+#include <vector>
+#include <iostream>
+#include <cstring>
+
+namespace rfe {
+namespace {
+struct HudPushConst {
+    glm::mat4 proj;
+    glm::vec4 rect;
+    glm::vec4 color;
+    int useTex;
+};
+
+const char* kFontCandidates[] = {
+    "/usr/share/fonts/urw-fonts/NimbusMonoPS-Bold.ttf",
+    "/usr/share/fonts/urw-fonts/NimbusSans-Bold.ttf",
+    "/usr/share/fonts/urw-fonts/C059-Bold.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
+    "/usr/share/fonts/TTF/DejaVuSansMono-Bold.ttf"
+};
+} // namespace
+
+bool HudRenderer::init(const VulkanContext& ctx, const Texture2D& minimapTex, const std::string& shaderDir) {
+    if (TTF_Init() < 0) return false;
+    TTF_Font* font = nullptr;
+    for (const char* path : kFontCandidates) {
+        font = TTF_OpenFont(path, 20);
+        if (font) break;
+    }
+    if (!font) {
+        std::cerr << "[RFE HUD] No TrueType font found\n";
+        return false;
+    }
+
+    // Bake ASCII 32..126 into a 512x512 RGBA atlas
+    constexpr int kAtlasW = 512;
+    constexpr int kAtlasH = 512;
+    std::vector<uint8_t> atlas(kAtlasW * kAtlasH * 4, 0);
+    int penX = 2, penY = 2, rowH = 0;
+    lineHeight_ = static_cast<float>(TTF_FontHeight(font));
+
+    SDL_Color white{255, 255, 255, 255};
+    for (int ch = 32; ch < 127; ++ch) {
+        SDL_Surface* surf = TTF_RenderGlyph_Blended(font, static_cast<Uint16>(ch), white);
+        if (!surf) continue;
+        SDL_Surface* rgba = SDL_ConvertSurfaceFormat(surf, SDL_PIXELFORMAT_RGBA32, 0);
+        SDL_FreeSurface(surf);
+        if (!rgba) continue;
+
+        if (penX + rgba->w + 2 >= kAtlasW) {
+            penX = 2;
+            penY += rowH + 2;
+            rowH = 0;
+        }
+        for (int y = 0; y < rgba->h; ++y) {
+            if (penY + y >= kAtlasH) break;
+            const uint8_t* src = static_cast<const uint8_t*>(rgba->pixels) + y * rgba->pitch;
+            uint8_t* dst = atlas.data() + ((penY + y) * kAtlasW + penX) * 4;
+            std::memcpy(dst, src, static_cast<size_t>(rgba->w) * 4);
+        }
+
+        int adv = 0;
+        TTF_GlyphMetrics(font, static_cast<Uint16>(ch), nullptr, nullptr, nullptr, nullptr, &adv);
+
+        GlyphInfo& g = glyphs_[ch - 32];
+        g.u0 = static_cast<float>(penX) / kAtlasW;
+        g.v0 = static_cast<float>(penY) / kAtlasH;
+        g.u1 = static_cast<float>(penX + rgba->w) / kAtlasW;
+        g.v1 = static_cast<float>(penY + rgba->h) / kAtlasH;
+        g.w = static_cast<float>(rgba->w);
+        g.h = static_cast<float>(rgba->h);
+        g.advance = static_cast<float>(adv);
+
+        penX += rgba->w + 2;
+        rowH = std::max(rowH, rgba->h);
+        SDL_FreeSurface(rgba);
+    }
+    TTF_CloseFont(font);
+    TTF_Quit();
+
+    ctx.createTexture2D(kAtlasW, kAtlasH, atlas.data(), fontAtlas_);
+
+    // Unit quad VBO (vertices 0..5) + 95 ASCII glyph quads (vertices 6..)
+    std::vector<float> verts = {
+        0.0f, 0.0f, 0.0f, 0.0f,
+        1.0f, 0.0f, 1.0f, 0.0f,
+        1.0f, 1.0f, 1.0f, 1.0f,
+        0.0f, 0.0f, 0.0f, 0.0f,
+        1.0f, 1.0f, 1.0f, 1.0f,
+        0.0f, 1.0f, 0.0f, 1.0f
+    };
+    for (int i = 0; i < 96; ++i) {
+        const GlyphInfo& g = glyphs_[i];
+        float gVerts[] = {
+            0.0f, 0.0f, g.u0, g.v0,
+            1.0f, 0.0f, g.u1, g.v0,
+            1.0f, 1.0f, g.u1, g.v1,
+            0.0f, 0.0f, g.u0, g.v0,
+            1.0f, 1.0f, g.u1, g.v1,
+            0.0f, 1.0f, g.u0, g.v1
+        };
+        verts.insert(verts.end(), std::begin(gVerts), std::end(gVerts));
+    }
+    ctx.uploadDeviceBuffer(verts.data(), verts.size() * sizeof(float), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, quadVbo_);
+
+    // Descriptor set layout (1 combined image sampler)
+    VkDescriptorSetLayoutBinding b{};
+    b.binding = 0;
+    b.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    b.descriptorCount = 1;
+    b.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    VkDescriptorSetLayoutCreateInfo dslci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    dslci.bindingCount = 1;
+    dslci.pBindings = &b;
+    vkCreateDescriptorSetLayout(ctx.device(), &dslci, nullptr, &descLayout_);
+
+    auto allocSet = [&](const Texture2D& tex) {
+        VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        ai.descriptorPool = ctx.descriptorPool();
+        ai.descriptorSetCount = 1;
+        ai.pSetLayouts = &descLayout_;
+        VkDescriptorSet set = VK_NULL_HANDLE;
+        vkAllocateDescriptorSets(ctx.device(), &ai, &set);
+
+        VkDescriptorImageInfo ii{tex.sampler, tex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        w.dstSet = set;
+        w.dstBinding = 0;
+        w.descriptorCount = 1;
+        w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        w.pImageInfo = &ii;
+        vkUpdateDescriptorSets(ctx.device(), 1, &w, 0, nullptr);
+        return set;
+    };
+
+    fontDescSet_ = allocSet(fontAtlas_);
+    minimapDescSet_ = allocSet(minimapTex);
+
+    // Pipeline layout
+    VkPushConstantRange pcr{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(HudPushConst)};
+    VkPipelineLayoutCreateInfo plci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    plci.setLayoutCount = 1;
+    plci.pSetLayouts = &descLayout_;
+    plci.pushConstantRangeCount = 1;
+    plci.pPushConstantRanges = &pcr;
+    vkCreatePipelineLayout(ctx.device(), &plci, nullptr, &pipeLayout_);
+
+    VkShaderModule vs = ctx.loadShaderModule(shaderDir + "/hud_vert.spv");
+    VkShaderModule fs = ctx.loadShaderModule(shaderDir + "/hud_frag.spv");
+    if (!vs || !fs) return false;
+
+    VkPipelineShaderStageCreateInfo stages[2]{};
+    stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+    stages[0].module = vs;
+    stages[0].pName = "main";
+    stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+    stages[1].module = fs;
+    stages[1].pName = "main";
+
+    VkVertexInputBindingDescription vib{0, 4 * sizeof(float), VK_VERTEX_INPUT_RATE_VERTEX};
+    VkVertexInputAttributeDescription via[2]{
+        {0, 0, VK_FORMAT_R32G32_SFLOAT, 0},
+        {1, 0, VK_FORMAT_R32G32_SFLOAT, 2 * sizeof(float)}
+    };
+    VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    vi.vertexBindingDescriptionCount = 1;
+    vi.pVertexBindingDescriptions = &vib;
+    vi.vertexAttributeDescriptionCount = 2;
+    vi.pVertexAttributeDescriptions = via;
+
+    VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+
+    VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+    vp.viewportCount = 1;
+    vp.scissorCount = 1;
+
+    VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+    rs.polygonMode = VK_POLYGON_MODE_FILL;
+    rs.cullMode = VK_CULL_MODE_NONE;
+    rs.lineWidth = 1.0f;
+
+    VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+
+    VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    ds.depthTestEnable = VK_FALSE;
+    ds.depthWriteEnable = VK_FALSE;
+
+    VkPipelineColorBlendAttachmentState cba{};
+    cba.blendEnable = VK_TRUE;
+    cba.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+    cba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    cba.colorBlendOp = VK_BLEND_OP_ADD;
+    cba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    cba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    cba.alphaBlendOp = VK_BLEND_OP_ADD;
+    cba.colorWriteMask = 0xF;
+
+    VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+    cb.attachmentCount = 1;
+    cb.pAttachments = &cba;
+
+    VkDynamicState dynStates[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo dyn{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+    dyn.dynamicStateCount = 2;
+    dyn.pDynamicStates = dynStates;
+
+    VkGraphicsPipelineCreateInfo gpci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    gpci.stageCount = 2;
+    gpci.pStages = stages;
+    gpci.pVertexInputState = &vi;
+    gpci.pInputAssemblyState = &ia;
+    gpci.pViewportState = &vp;
+    gpci.pRasterizationState = &rs;
+    gpci.pMultisampleState = &ms;
+    gpci.pDepthStencilState = &ds;
+    gpci.pColorBlendState = &cb;
+    gpci.pDynamicState = &dyn;
+    gpci.layout = pipeLayout_;
+    gpci.renderPass = ctx.renderPass();
+
+    VkResult res = vkCreateGraphicsPipelines(ctx.device(), VK_NULL_HANDLE, 1, &gpci, nullptr, &pipeline_);
+    vkDestroyShaderModule(ctx.device(), vs, nullptr);
+    vkDestroyShaderModule(ctx.device(), fs, nullptr);
+    return res == VK_SUCCESS;
+}
+
+void HudRenderer::destroy(const VulkanContext& ctx) {
+    if (pipeline_) vkDestroyPipeline(ctx.device(), pipeline_, nullptr);
+    if (pipeLayout_) vkDestroyPipelineLayout(ctx.device(), pipeLayout_, nullptr);
+    if (descLayout_) vkDestroyDescriptorSetLayout(ctx.device(), descLayout_, nullptr);
+    ctx.destroyBuffer(quadVbo_);
+    ctx.destroyTexture2D(fontAtlas_);
+}
+
+void HudRenderer::begin(uint32_t screenW, uint32_t screenH) {
+    ortho_ = glm::ortho(0.0f, static_cast<float>(screenW), static_cast<float>(screenH), 0.0f);
+}
+
+void HudRenderer::drawRect(VkCommandBuffer cmd, float x, float y, float w, float h, const glm::vec4& color) {
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeLayout_, 0, 1, &fontDescSet_, 0, nullptr);
+    VkDeviceSize off = 0;
+    vkCmdBindVertexBuffers(cmd, 0, 1, &quadVbo_.handle, &off);
+
+    HudPushConst pc{ortho_, {x, y, w, h}, color, 0};
+    vkCmdPushConstants(cmd, pipeLayout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
+    vkCmdDraw(cmd, 6, 1, 0, 0);
+}
+
+void HudRenderer::drawMinimap(VkCommandBuffer cmd, float x, float y, float w, float h, float alpha) {
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeLayout_, 0, 1, &minimapDescSet_, 0, nullptr);
+    VkDeviceSize off = 0;
+    vkCmdBindVertexBuffers(cmd, 0, 1, &quadVbo_.handle, &off);
+
+    HudPushConst pc{ortho_, {x, y, w, h}, {1.0f, 1.0f, 1.0f, alpha}, 1};
+    vkCmdPushConstants(cmd, pipeLayout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
+    vkCmdDraw(cmd, 6, 1, 0, 0);
+}
+
+void HudRenderer::drawText(VkCommandBuffer cmd, const std::string& text, float x, float y, float scale, const glm::vec4& color) {
+    if (text.empty()) return;
+    // Note: hud.slang uses unit quad UVs [0..1] for rect/minimap, so for font atlas we
+    // can't sub-rect UVs without UV offset in push constants — wait: let's check hud.slang!
+    // In hud.slang: vUV = input.uv. Let's update hud.slang or draw glyph UVs?
+    // Even simpler: in HudRenderer, we can store a 96-glyph VBO (each glyph has 6 vertices with exact u0,v0,u1,v1)
+    // and bind vertex offset = (ch - 32) * 6! Zero shader changes needed!
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeLayout_, 0, 1, &fontDescSet_, 0, nullptr);
+    VkDeviceSize off = 0;
+    vkCmdBindVertexBuffers(cmd, 0, 1, &quadVbo_.handle, &off);
+
+    float cx = x;
+    for (unsigned char uc : text) {
+        if (uc < 32 || uc >= 127) { cx += 10.0f * scale; continue; }
+        const GlyphInfo& g = glyphs_[uc - 32];
+        if (g.w > 0.0f && g.h > 0.0f) {
+            HudPushConst pc{ortho_, {cx, y, g.w * scale, g.h * scale}, color, 1};
+            vkCmdPushConstants(cmd, pipeLayout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
+            // Vertex 6..end holds glyph quads!
+            vkCmdDraw(cmd, 6, 1, 6 + (uc - 32) * 6, 0);
+        }
+        cx += g.advance * scale;
+    }
+}
+
+} // namespace rfe

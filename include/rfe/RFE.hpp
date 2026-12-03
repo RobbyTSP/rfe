@@ -1,0 +1,9 @@
+#pragma once
+
+#define RFE_ENGINE_NAME    "Rocolly Foxy Engine"
+#define RFE_VERSION_STRING "0.1.0-beta"
+
+#include "rfe/VulkanContext.hpp"
+#include "rfe/Terrain.hpp"
+#include "rfe/AudioEngine.hpp"
+#include "rfe/HudRenderer.hpp"

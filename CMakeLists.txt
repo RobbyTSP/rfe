@@ -1,0 +1,72 @@
+cmake_minimum_required(VERSION 3.20)
+project(RocollyFoxyEngine VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(SDL2 REQUIRED sdl2)
+pkg_check_modules(SDL2_TTF REQUIRED SDL2_ttf)
+pkg_check_modules(VULKAN REQUIRED vulkan)
+pkg_check_modules(GLM REQUIRED glm)
+pkg_check_modules(STB REQUIRED stb)
+
+find_program(SLANGC_EXECUTABLE slangc REQUIRED)
+
+# Reusable CMake helper for any game using RFE to compile .slang -> SPIR-V
+function(rfe_compile_slang_shaders TARGET_NAME OUT_DIR)
+    file(MAKE_DIRECTORY ${OUT_DIR})
+    set(SPV_LIST "")
+    foreach(SLANG_FILE ${ARGN})
+        get_filename_component(SHADER_NAME ${SLANG_FILE} NAME_WE)
+        set(OUT_VERT ${OUT_DIR}/${SHADER_NAME}_vert.spv)
+        set(OUT_FRAG ${OUT_DIR}/${SHADER_NAME}_frag.spv)
+        add_custom_command(
+            OUTPUT ${OUT_VERT} ${OUT_FRAG}
+            COMMAND ${SLANGC_EXECUTABLE} ${SLANG_FILE} -target spirv -entry vertMain -o ${OUT_VERT}
+            COMMAND ${SLANGC_EXECUTABLE} ${SLANG_FILE} -target spirv -entry fragMain -o ${OUT_FRAG}
+            DEPENDS ${SLANG_FILE}
+            COMMENT "[RFE Slang] ${SHADER_NAME}.slang -> SPIR-V"
+            VERBATIM
+        )
+        list(APPEND SPV_LIST ${OUT_VERT} ${OUT_FRAG})
+    endforeach()
+    add_custom_target(${TARGET_NAME} ALL DEPENDS ${SPV_LIST})
+endfunction()
+
+add_library(rfe_engine STATIC
+    src/VulkanContext.cpp
+    src/Terrain.cpp
+    src/AudioEngine.cpp
+    src/HudRenderer.cpp
+)
+add_library(rfe::engine ALIAS rfe_engine)
+
+target_include_directories(rfe_engine PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:include>
+    ${SDL2_INCLUDE_DIRS}
+    ${SDL2_TTF_INCLUDE_DIRS}
+    ${VULKAN_INCLUDE_DIRS}
+    ${GLM_INCLUDE_DIRS}
+    ${STB_INCLUDE_DIRS}
+)
+
+target_compile_definitions(rfe_engine PUBLIC
+    GLM_FORCE_RADIANS
+    GLM_FORCE_DEPTH_ZERO_TO_ONE
+    RFE_VERSION_MAJOR=0
+    RFE_VERSION_MINOR=1
+    RFE_VERSION_PATCH=0
+)
+
+target_link_libraries(rfe_engine PUBLIC
+    ${SDL2_LIBRARIES}
+    ${SDL2_TTF_LIBRARIES}
+    ${VULKAN_LIBRARIES}
+    pthread
+    dl
+)
+
+target_compile_options(rfe_engine PRIVATE -O3 -Wall -Wextra -Wno-unused-parameter)

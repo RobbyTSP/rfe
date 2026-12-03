@@ -1,0 +1,314 @@
+#include "rfe/Terrain.hpp"
+#define STB_IMAGE_IMPLEMENTATION
+#include <stb_image.h>
+#include <cmath>
+#include <algorithm>
+#include <iostream>
+#include <array>
+
+namespace rfe {
+namespace {
+constexpr double kEarthCircumference = 40075016.686;
+constexpr double kEverestLat = 27.9881;
+constexpr double kEverestLon = 86.9250;
+constexpr int kTileZ = 12;
+constexpr int kTileXMin = 3035;
+constexpr int kTileYMin = 1714;
+constexpr double kPi = 3.14159265358979323846;
+
+inline float hash2(int x, int z) {
+    uint32_t h = static_cast<uint32_t>(x * 374761393 + z * 668265263);
+    h = (h ^ (h >> 13)) * 1274126177u;
+    return static_cast<float>((h ^ (h >> 16)) & 0xFFFF) / 65535.0f;
+}
+
+inline float valueNoise(float x, float z) {
+    int ix = static_cast<int>(std::floor(x));
+    int iz = static_cast<int>(std::floor(z));
+    float fx = x - ix;
+    float fz = z - iz;
+    float ux = fx * fx * (3.0f - 2.0f * fx);
+    float uz = fz * fz * (3.0f - 2.0f * fz);
+    float a = hash2(ix, iz);
+    float b = hash2(ix + 1, iz);
+    float c = hash2(ix, iz + 1);
+    float d = hash2(ix + 1, iz + 1);
+    return a + (b - a) * ux + (c - a) * uz + (a - b - c + d) * ux * uz;
+}
+
+bool aabbInFrustum(const glm::mat4& vp, const glm::vec3& mn, const glm::vec3& mx) {
+    std::array<glm::vec4, 6> planes;
+    planes[0] = glm::vec4(vp[0][3] + vp[0][0], vp[1][3] + vp[1][0], vp[2][3] + vp[2][0], vp[3][3] + vp[3][0]);
+    planes[1] = glm::vec4(vp[0][3] - vp[0][0], vp[1][3] - vp[1][0], vp[2][3] - vp[2][0], vp[3][3] - vp[3][0]);
+    planes[2] = glm::vec4(vp[0][3] + vp[0][1], vp[1][3] + vp[1][1], vp[2][3] + vp[2][1], vp[3][3] + vp[3][1]);
+    planes[3] = glm::vec4(vp[0][3] - vp[0][1], vp[1][3] - vp[1][1], vp[2][3] - vp[2][1], vp[3][3] - vp[3][1]);
+    planes[4] = glm::vec4(vp[0][3] + vp[0][2], vp[1][3] + vp[1][2], vp[2][3] + vp[2][2], vp[3][3] + vp[3][2]);
+    planes[5] = glm::vec4(vp[0][3] - vp[0][2], vp[1][3] - vp[1][2], vp[2][3] - vp[2][2], vp[3][3] - vp[3][2]);
+
+    for (const auto& p : planes) {
+        glm::vec3 n(p.x, p.y, p.z);
+        glm::vec3 pv(n.x >= 0.0f ? mx.x : mn.x, n.y >= 0.0f ? mx.y : mn.y, n.z >= 0.0f ? mx.z : mn.z);
+        if (glm::dot(n, pv) + p.w < 0.0f) return false;
+    }
+    return true;
+}
+} // namespace
+
+void Terrain::destroy(const VulkanContext& ctx) {
+    for (auto& c : chunks_) {
+        ctx.destroyBuffer(c.vbo);
+        ctx.destroyBuffer(c.ebo);
+    }
+    chunks_.clear();
+    ctx.destroyTexture2D(minimapTex_);
+}
+
+bool Terrain::loadFromTerrarium(const VulkanContext& ctx, const std::string& pngPath) {
+    int channels = 0;
+    unsigned char* data = stbi_load(pngPath.c_str(), &width_, &height_, &channels, 3);
+    if (!data) {
+        std::cerr << "[RFE Terrain] Failed to load: " << pngPath << "\n";
+        return false;
+    }
+
+    const double cosLat = std::cos(kEverestLat * kPi / 180.0);
+    const double nTiles = static_cast<double>(1 << kTileZ);
+    metersPerPixel_ = static_cast<float>((kEarthCircumference * cosLat / nTiles) / 256.0);
+    worldSize_ = metersPerPixel_ * static_cast<float>(width_);
+
+    double tx = (kEverestLon + 180.0) / 360.0 * nTiles;
+    double latRad = kEverestLat * kPi / 180.0;
+    double ty = (1.0 - std::asinh(std::tan(latRad)) / kPi) * 0.5 * nTiles;
+    originPx_ = static_cast<float>((tx - kTileXMin) * 256.0);
+    originPy_ = static_cast<float>((ty - kTileYMin) * 256.0);
+
+    heights_.resize(static_cast<size_t>(width_) * height_);
+    minElev_ = 99999.0f;
+    maxElev_ = -99999.0f;
+
+    for (int y = 0; y < height_; ++y) {
+        for (int x = 0; x < width_; ++x) {
+            size_t idx = (static_cast<size_t>(y) * width_ + x) * 3;
+            float r = static_cast<float>(data[idx + 0]);
+            float g = static_cast<float>(data[idx + 1]);
+            float b = static_cast<float>(data[idx + 2]);
+            float h = (r * 256.0f + g + b / 256.0f) - 32768.0f;
+            heights_[static_cast<size_t>(y) * width_ + x] = h;
+            minElev_ = std::min(minElev_, h);
+            maxElev_ = std::max(maxElev_, h);
+        }
+    }
+    stbi_image_free(data);
+
+    std::cout << "[RFE Terrain] " << width_ << "x" << height_ << " DEM | "
+              << (worldSize_ / 1000.0f) << " km x " << (worldSize_ / 1000.0f) << " km ("
+              << (worldSize_ * worldSize_ / 1e6f) << " km^2) | Elev: "
+              << minElev_ << "m .. " << maxElev_ << "m\n";
+
+    buildChunks(ctx);
+    buildMinimapTexture(ctx);
+    initLandmarks();
+    return true;
+}
+
+float Terrain::microDetail(float x, float z, float demH) const {
+    float n1 = valueNoise(x * 0.045f, z * 0.045f) - 0.5f;
+    float n2 = valueNoise(x * 0.14f + 13.7f, z * 0.14f - 5.1f) - 0.5f;
+    float amp = (demH > 7200.0f) ? 2.2f : 1.4f;
+    return n1 * amp + n2 * 0.45f;
+}
+
+float Terrain::sampleDemHeight(float x, float z) const {
+    if (!std::isfinite(x) || !std::isfinite(z) || heights_.empty()) return 5364.0f;
+    float px = std::clamp(originPx_ + x / metersPerPixel_, 0.0f, static_cast<float>(width_ - 2));
+    float py = std::clamp(originPy_ + z / metersPerPixel_, 0.0f, static_cast<float>(height_ - 2));
+    int x0 = static_cast<int>(px);
+    int y0 = static_cast<int>(py);
+    float fx = px - x0;
+    float fy = py - y0;
+
+    float h00 = heights_[static_cast<size_t>(y0) * width_ + x0];
+    float h10 = heights_[static_cast<size_t>(y0) * width_ + (x0 + 1)];
+    float h01 = heights_[static_cast<size_t>(y0 + 1) * width_ + x0];
+    float h11 = heights_[static_cast<size_t>(y0 + 1) * width_ + (x0 + 1)];
+    float hx0 = h00 + (h10 - h00) * fx;
+    float hx1 = h01 + (h11 - h01) * fx;
+    return hx0 + (hx1 - hx0) * fy;
+}
+
+float Terrain::sampleHeight(float x, float z) const {
+    float demH = sampleDemHeight(x, z);
+    return demH + microDetail(x, z, demH);
+}
+
+glm::vec3 Terrain::sampleNormal(float x, float z) const {
+    const float eps = 4.0f;
+    float hL = sampleHeight(x - eps, z);
+    float hR = sampleHeight(x + eps, z);
+    float hD = sampleHeight(x, z - eps);
+    float hU = sampleHeight(x, z + eps);
+    return glm::normalize(glm::vec3(hL - hR, 2.0f * eps, hD - hU));
+}
+
+float Terrain::sampleSlopeDeg(float x, float z) const {
+    glm::vec3 n = sampleNormal(x, z);
+    return std::acos(std::clamp(n.y, -1.0f, 1.0f)) * 180.0f / static_cast<float>(kPi);
+}
+
+void Terrain::worldToLatLon(float x, float z, float& outLat, float& outLon) const {
+    double px = originPx_ + x / metersPerPixel_;
+    double py = originPy_ + z / metersPerPixel_;
+    double nTiles = static_cast<double>(1 << kTileZ);
+    double tx = kTileXMin + px / 256.0;
+    double ty = kTileYMin + py / 256.0;
+    outLon = static_cast<float>(tx / nTiles * 360.0 - 180.0);
+    double nRad = kPi - 2.0 * kPi * ty / nTiles;
+    outLat = static_cast<float>(std::atan(std::sinh(nRad)) * 180.0 / kPi);
+}
+
+glm::vec2 Terrain::latLonToWorld(float lat, float lon) const {
+    double nTiles = static_cast<double>(1 << kTileZ);
+    double tx = (lon + 180.0) / 360.0 * nTiles;
+    double latRad = lat * kPi / 180.0;
+    double ty = (1.0 - std::asinh(std::tan(latRad)) / kPi) * 0.5 * nTiles;
+    float px = static_cast<float>((tx - kTileXMin) * 256.0);
+    float py = static_cast<float>((ty - kTileYMin) * 256.0);
+    return glm::vec2((px - originPx_) * metersPerPixel_, (py - originPy_) * metersPerPixel_);
+}
+
+glm::vec2 Terrain::worldToNormalizedUV(float x, float z) const {
+    float px = originPx_ + x / metersPerPixel_;
+    float py = originPy_ + z / metersPerPixel_;
+    return glm::vec2(px / static_cast<float>(width_), py / static_cast<float>(height_));
+}
+
+void Terrain::buildChunks(const VulkanContext& ctx) {
+    constexpr int kChunks = 8;
+    constexpr int kStep = 128;
+
+    struct Vertex {
+        glm::vec3 pos;
+        glm::vec3 normal;
+    };
+
+    std::vector<uint32_t> indices;
+    indices.reserve(kStep * kStep * 6);
+    for (int gz = 0; gz < kStep; ++gz) {
+        for (int gx = 0; gx < kStep; ++gx) {
+            uint32_t tl = gz * (kStep + 1) + gx;
+            uint32_t tr = tl + 1;
+            uint32_t bl = (gz + 1) * (kStep + 1) + gx;
+            uint32_t br = bl + 1;
+            indices.push_back(tl); indices.push_back(bl); indices.push_back(tr);
+            indices.push_back(tr); indices.push_back(bl); indices.push_back(br);
+        }
+    }
+
+    chunks_.reserve(kChunks * kChunks);
+    for (int cz = 0; cz < kChunks; ++cz) {
+        for (int cx = 0; cx < kChunks; ++cx) {
+            TerrainChunk chunk;
+            std::vector<Vertex> verts((kStep + 1) * (kStep + 1));
+            glm::vec3 mn(1e9f), mx(-1e9f);
+
+            for (int gz = 0; gz <= kStep; ++gz) {
+                int py = std::min(cz * kStep + gz, height_ - 1);
+                for (int gx = 0; gx <= kStep; ++gx) {
+                    int px = std::min(cx * kStep + gx, width_ - 1);
+                    float wx = (static_cast<float>(px) - originPx_) * metersPerPixel_;
+                    float wz = (static_cast<float>(py) - originPy_) * metersPerPixel_;
+                    float wy = heights_[static_cast<size_t>(py) * width_ + px];
+
+                    int pxL = std::max(px - 1, 0), pxR = std::min(px + 1, width_ - 1);
+                    int pyD = std::max(py - 1, 0), pyU = std::min(py + 1, height_ - 1);
+                    float hL = heights_[static_cast<size_t>(py) * width_ + pxL];
+                    float hR = heights_[static_cast<size_t>(py) * width_ + pxR];
+                    float hD = heights_[static_cast<size_t>(pyD) * width_ + px];
+                    float hU = heights_[static_cast<size_t>(pyU) * width_ + px];
+                    glm::vec3 normal = glm::normalize(glm::vec3(hL - hR, 2.0f * metersPerPixel_, hD - hU));
+
+                    Vertex v{glm::vec3(wx, wy, wz), normal};
+                    verts[gz * (kStep + 1) + gx] = v;
+                    mn = glm::min(mn, v.pos);
+                    mx = glm::max(mx, v.pos);
+                }
+            }
+
+            chunk.minBound = mn - glm::vec3(0.0f, 10.0f, 0.0f);
+            chunk.maxBound = mx + glm::vec3(0.0f, 10.0f, 0.0f);
+            chunk.indexCount = static_cast<uint32_t>(indices.size());
+
+            ctx.uploadDeviceBuffer(verts.data(), verts.size() * sizeof(Vertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, chunk.vbo);
+            ctx.uploadDeviceBuffer(indices.data(), indices.size() * sizeof(uint32_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT, chunk.ebo);
+            chunks_.push_back(chunk);
+        }
+    }
+}
+
+void Terrain::buildMinimapTexture(const VulkanContext& ctx) {
+    constexpr int M = 512;
+    std::vector<unsigned char> rgba(M * M * 4);
+    for (int y = 0; y < M; ++y) {
+        int sy = (y * height_) / M;
+        for (int x = 0; x < M; ++x) {
+            int sx = (x * width_) / M;
+            float h = heights_[static_cast<size_t>(sy) * width_ + sx];
+            float hR = heights_[static_cast<size_t>(sy) * width_ + std::min(sx + 1, width_ - 1)];
+            float hD = heights_[static_cast<size_t>(std::min(sy + 1, height_ - 1)) * width_ + sx];
+            float shade = std::clamp(0.65f + (h - hR) * 0.015f + (h - hD) * 0.015f, 0.25f, 1.25f);
+
+            float t = std::clamp((h - 4000.0f) / 4800.0f, 0.0f, 1.0f);
+            glm::vec3 col;
+            if (t < 0.35f) {
+                col = glm::mix(glm::vec3(48, 56, 62), glm::vec3(96, 102, 110), t / 0.35f);
+            } else if (t < 0.65f) {
+                col = glm::mix(glm::vec3(96, 102, 110), glm::vec3(175, 195, 215), (t - 0.35f) / 0.30f);
+            } else {
+                col = glm::mix(glm::vec3(175, 195, 215), glm::vec3(245, 250, 255), (t - 0.65f) / 0.35f);
+            }
+            if (std::fmod(h, 250.0f) < 16.0f) col *= 0.72f;
+            col = glm::clamp(col * shade, glm::vec3(0.0f), glm::vec3(255.0f));
+
+            size_t idx = (static_cast<size_t>(y) * M + x) * 4;
+            rgba[idx + 0] = static_cast<unsigned char>(col.r);
+            rgba[idx + 1] = static_cast<unsigned char>(col.g);
+            rgba[idx + 2] = static_cast<unsigned char>(col.b);
+            rgba[idx + 3] = 230;
+        }
+    }
+    ctx.createTexture2D(M, M, rgba.data(), minimapTex_);
+}
+
+void Terrain::initLandmarks() {
+    struct RawLm { const char* name; float lat; float lon; float elev; bool camp; };
+    const RawLm raw[] = {
+        {"EVEREST SUMMIT",     27.9881f, 86.9250f, 8848.86f, true},
+        {"SOUTH COL (CAMP IV)",27.9736f, 86.9297f, 7906.0f,  true},
+        {"CAMP III (LHOTSE)",  27.9688f, 86.9150f, 7200.0f,  true},
+        {"CAMP II (W. CWM)",   27.9808f, 86.9022f, 6400.0f,  true},
+        {"CAMP I",             27.9875f, 86.8858f, 6065.0f,  true},
+        {"EVEREST BASE CAMP",  28.0026f, 86.8528f, 5364.0f,  true},
+        {"LHOTSE PEAK",        27.9617f, 86.9336f, 8516.0f,  false},
+        {"NUPTSE PEAK",        27.9664f, 86.8897f, 7861.0f,  false},
+        {"PUMORI PEAK",        28.0147f, 86.8281f, 7161.0f,  false},
+        {"CHANGTSE PEAK",      28.0247f, 86.9144f, 7543.0f,  false}
+    };
+
+    for (const auto& r : raw) {
+        glm::vec2 xz = latLonToWorld(r.lat, r.lon);
+        float y = sampleHeight(xz.x, xz.y);
+        landmarks_.push_back({r.name, r.lat, r.lon, xz.x, y, xz.y, r.elev, r.camp});
+    }
+}
+
+void Terrain::draw(VkCommandBuffer cmd, const glm::mat4& viewProj) const {
+    VkDeviceSize offset = 0;
+    for (const auto& c : chunks_) {
+        if (!aabbInFrustum(viewProj, c.minBound, c.maxBound)) continue;
+        vkCmdBindVertexBuffers(cmd, 0, 1, &c.vbo.handle, &offset);
+        vkCmdBindIndexBuffer(cmd, c.ebo.handle, 0, VK_INDEX_TYPE_UINT32);
+        vkCmdDrawIndexed(cmd, c.indexCount, 1, 0, 0, 0);
+    }
+}
+
+} // namespace rfe
