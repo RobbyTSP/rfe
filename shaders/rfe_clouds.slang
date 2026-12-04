@@ -122,11 +122,12 @@ public float3 rfeEvalCirrus(
     if (t <= 0.0 || t > maxDist) return float3(0.0);
 
     float3 hit = camPos + rayDir * t;
-    // Wind-sheared jetstream filaments
-    float2 uv = hit.xz * float2(0.00014, 0.00058) + float2(time * 0.004, 0.0);
-    float warp = cloudNoise3D(float3(uv * 1.8, 1.0));
-    float wisp = cloudFbm3D(float3(uv + float2(warp * 0.85, -warp * 0.45), 2.3));
-    float streak = smoothstep(0.54, 0.82, wisp) * smoothstep(0.015, 0.16, rayDir.y);
+    // Curved, wind-sheared jetstream Cirrus filaments (no straight stripes)
+    float2 uv = hit.xz * 0.00022 + float2(time * 0.003, time * 0.001);
+    float w1 = cloudNoise3D(float3(uv * 1.4, 1.0));
+    float w2 = cloudNoise3D(float3(uv * 3.1 + float2(w1 * 1.5, -w1 * 1.2), 2.7));
+    float wisp = cloudFbm3D(float3(uv * float2(0.7, 1.6) + float2(w1 * 1.8, w2 * 1.3), 4.1));
+    float streak = smoothstep(0.56, 0.84, wisp) * smoothstep(0.015, 0.18, rayDir.y);
 
     float cosTheta = dot(rayDir, sunDir);
     float forward = rfeMiePhase(cosTheta, 0.68);

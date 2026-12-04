@@ -126,7 +126,8 @@ CelestialState CelestialSystem::compute(double localSolarHour, double latDeg, do
         s.activeLightColor = s.moonColor;
     }
 
-    s.starVisibility = std::clamp(1.0 - (s.sunDir.y + 0.06) / 0.22, 0.0, 1.0);
+    // Stars only emerge once Sun drops below -1 deg (true astronomical/nautical twilight)
+    s.starVisibility = std::clamp((-s.sunDir.y - 0.015) / 0.16, 0.0, 1.0);
     return s;
 }
 

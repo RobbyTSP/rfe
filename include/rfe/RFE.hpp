@@ -1,7 +1,7 @@
 #pragma once
 
 #define RFE_ENGINE_NAME    "Rocolly Foxy Engine"
-#define RFE_VERSION_STRING "0.3.5.6-beta"
+#define RFE_VERSION_STRING "0.3.6-beta"
 
 #include "rfe/Logger.hpp"
 #include "rfe/VulkanContext.hpp"
