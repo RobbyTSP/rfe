@@ -124,7 +124,8 @@ public float3 rfeRaymarchVolumetricSun(
     float marchDist = min(maxDist, 14000.0);
     const int kSteps = 16;
     float stepSize = marchDist / float(kSteps);
-    float jitter = rfeHash12(ditherSeed) * stepSize;
+    float ign = frac(52.9829189 * frac(dot(ditherSeed, float2(0.06711056, 0.00583715))));
+    float jitter = (ign - 0.5) * stepSize * 0.35;
 
     float cosTheta = dot(rayDir, sunDir);
     float mie = rfeMiePhase(cosTheta, 0.74);

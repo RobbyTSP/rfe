@@ -169,22 +169,26 @@ public float4 rfeRaymarchClouds(
     }
 
     if (tEnd > tStart + 50.0) {
-        const int kSteps = 28;
-        float marchLen = min(tEnd - tStart, 26000.0);
-        float stepSize = marchLen / float(kSteps);
-        float jitter = rfeHash12(ditherSeed) * stepSize;
+        const int kSteps = 32;
+        const float fixedStep = 750.0;
+        // Lock sample slices to world-space planes along rayDir to eliminate swimming when moving
+        float camProj = dot(camPos, rayDir);
+        float snappedStart = floor((tStart + camProj) / fixedStep) * fixedStep - camProj;
+        // Interleaved Gradient Noise (IGN) for smooth, shimmer-free dithering
+        float ign = frac(52.9829189 * frac(dot(ditherSeed, float2(0.06711056, 0.00583715))));
+        float jitter = (ign - 0.5) * fixedStep * 0.25;
         float phase = rfeCloudPhase(dot(rayDir, sunDir));
 
         [loop]
         for (int i = 0; i < kSteps; ++i) {
             if (transmittance < 0.03) break;
-            float t = tStart + jitter + float(i) * stepSize;
+            float t = snappedStart + jitter + float(i) * fixedStep;
+            if (t < tStart || t > tEnd) continue;
             float3 p = camPos + rayDir * t;
 
             float stormGlow = 0.0;
             float dens = rfeSampleCloudDensity(p, time, weatherMode, stormGlow);
             if (dens > 0.002) {
-                // Light march toward sun (3 steps for Beer-Powder self-shadowing)
                 float sunDens = 0.0;
                 float g1 = 0.0;
                 sunDens += rfeSampleCloudDensity(p + sunDir * 160.0, time, weatherMode, g1) * 160.0;
@@ -192,7 +196,7 @@ public float4 rfeRaymarchClouds(
                 sunDens += rfeSampleCloudDensity(p + sunDir * 1200.0, time, weatherMode, g1) * 680.0;
 
                 float beer = exp(-sunDens * 0.0022);
-                float powder = 1.0 - exp(-dens * stepSize * 0.008);
+                float powder = 1.0 - exp(-dens * fixedStep * 0.008);
                 float sunEnergy = lerp(beer, beer * powder * 2.0, 0.55);
 
                 float heightAmb = clamp((p.y - minAlt) / (maxAlt - minAlt), 0.0, 1.0);
@@ -200,9 +204,8 @@ public float4 rfeRaymarchClouds(
                 float3 lightning = float3(0.65, 0.78, 1.45) * max(0.0, stormGlow) * 3.5;
 
                 float3 sampleCol = sunColor * sunEnergy * (0.45 + 1.85 * phase) + ambient * 0.65 + lightning;
-                float stepExt = exp(-dens * stepSize * 0.0014);
+                float stepExt = exp(-dens * fixedStep * 0.0014);
 
-                // Aerial perspective blend on distant clouds
                 float distFade = exp(-t * 0.000022);
                 sampleCol = lerp(skyHorizon, sampleCol, distFade);
 
