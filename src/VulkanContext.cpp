@@ -29,7 +29,7 @@ bool VulkanContext::init(SDL_Window* window) {
     if (!createSyncObjects()) return false;
     if (!createDescriptorPool()) return false;
 
-    std::cout << "[RFE Beta 0.1] Vulkan initialized (" << swapExtent_.width << "x" << swapExtent_.height << ")\n";
+    std::cout << "[RFE Beta 0.2] Vulkan initialized (" << swapExtent_.width << "x" << swapExtent_.height << ")\n";
     return true;
 }
 
@@ -76,13 +76,22 @@ bool VulkanContext::createInstance() {
     std::vector<const char*> exts(extCount);
     SDL_Vulkan_GetInstanceExtensions(window_, &extCount, exts.data());
 
+    uint32_t instVer = VK_API_VERSION_1_0;
+    if (vkEnumerateInstanceVersion) {
+        vkEnumerateInstanceVersion(&instVer);
+    }
+    uint32_t targetApi = (instVer >= VK_API_VERSION_1_4) ? VK_API_VERSION_1_4 : instVer;
+
     VkApplicationInfo app{};
     app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
     app.pApplicationName = "Rocolly Foxy Engine - Everest 1:1";
-    app.applicationVersion = VK_MAKE_VERSION(0, 1, 0);
+    app.applicationVersion = VK_MAKE_VERSION(0, 2, 0);
     app.pEngineName = "RFE";
-    app.engineVersion = VK_MAKE_VERSION(0, 1, 0);
-    app.apiVersion = VK_API_VERSION_1_2;
+    app.engineVersion = VK_MAKE_VERSION(0, 2, 0);
+    app.apiVersion = targetApi;
+
+    std::cout << "[RFE] Vulkan API: " << VK_API_VERSION_MAJOR(targetApi) << "."
+              << VK_API_VERSION_MINOR(targetApi) << "." << VK_API_VERSION_PATCH(targetApi) << "\n";
 
     VkInstanceCreateInfo ci{};
     ci.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;

@@ -121,22 +121,34 @@ float Terrain::microDetail(float x, float z, float demH) const {
     return n1 * amp + (ridge * ridge - 0.4f) * (demH > 6200.0f ? 8.0f : 3.5f) + n2 * 0.65f;
 }
 
+inline float catmullRom(float p0, float p1, float p2, float p3, float t) {
+    float t2 = t * t;
+    float t3 = t2 * t;
+    return 0.5f * ((2.0f * p1) +
+                   (-p0 + p2) * t +
+                   (2.0f * p0 - 5.0f * p1 + 4.0f * p2 - p3) * t2 +
+                   (-p0 + 3.0f * p1 - 3.0f * p2 + p3) * t3);
+}
+
 float Terrain::sampleDemHeight(float x, float z) const {
     if (!std::isfinite(x) || !std::isfinite(z) || heights_.empty()) return 5364.0f;
-    float px = std::clamp(originPx_ + x / metersPerPixel_, 0.0f, static_cast<float>(width_ - 2));
-    float py = std::clamp(originPy_ + z / metersPerPixel_, 0.0f, static_cast<float>(height_ - 2));
-    int x0 = static_cast<int>(px);
-    int y0 = static_cast<int>(py);
-    float fx = px - x0;
-    float fy = py - y0;
+    float px = std::clamp(originPx_ + x / metersPerPixel_, 1.0f, static_cast<float>(width_ - 3));
+    float py = std::clamp(originPy_ + z / metersPerPixel_, 1.0f, static_cast<float>(height_ - 3));
+    int x1 = static_cast<int>(px);
+    int y1 = static_cast<int>(py);
+    float fx = px - x1;
+    float fy = py - y1;
 
-    float h00 = heights_[static_cast<size_t>(y0) * width_ + x0];
-    float h10 = heights_[static_cast<size_t>(y0) * width_ + (x0 + 1)];
-    float h01 = heights_[static_cast<size_t>(y0 + 1) * width_ + x0];
-    float h11 = heights_[static_cast<size_t>(y0 + 1) * width_ + (x0 + 1)];
-    float hx0 = h00 + (h10 - h00) * fx;
-    float hx1 = h01 + (h11 - h01) * fx;
-    return hx0 + (hx1 - hx0) * fy;
+    float rows[4];
+    for (int j = -1; j <= 2; ++j) {
+        int ry = y1 + j;
+        float h0 = heights_[static_cast<size_t>(ry) * width_ + (x1 - 1)];
+        float h1 = heights_[static_cast<size_t>(ry) * width_ + (x1 + 0)];
+        float h2 = heights_[static_cast<size_t>(ry) * width_ + (x1 + 1)];
+        float h3 = heights_[static_cast<size_t>(ry) * width_ + (x1 + 2)];
+        rows[j + 1] = catmullRom(h0, h1, h2, h3, fx);
+    }
+    return catmullRom(rows[0], rows[1], rows[2], rows[3], fy);
 }
 
 float Terrain::sampleHeight(float x, float z) const {

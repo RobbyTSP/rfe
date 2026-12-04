@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(RocollyFoxyEngine VERSION 0.1.5 LANGUAGES CXX)
+project(RocollyFoxyEngine VERSION 0.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -40,6 +40,7 @@ endfunction()
 add_library(rfe_engine STATIC
     src/VulkanContext.cpp
     src/Terrain.cpp
+    src/Mesh.cpp
     src/AudioEngine.cpp
     src/HudRenderer.cpp
 )
@@ -59,8 +60,8 @@ target_compile_definitions(rfe_engine PUBLIC
     GLM_FORCE_RADIANS
     GLM_FORCE_DEPTH_ZERO_TO_ONE
     RFE_VERSION_MAJOR=0
-    RFE_VERSION_MINOR=1
-    RFE_VERSION_PATCH=5
+    RFE_VERSION_MINOR=2
+    RFE_VERSION_PATCH=0
 )
 
 target_link_libraries(rfe_engine PUBLIC

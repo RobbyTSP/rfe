@@ -1,16 +1,17 @@
-# RFE — Rocolly Foxy Engine (Beta 0.1.5)
+# RFE — Rocolly Foxy Engine (Beta 0.2)
 
-A lightweight, native **C++20 / Vulkan 1.2 / Slang (`slangc`) / SDL2** 3D game engine designed for massive 1:1 scale open-world terrain, native raymarching/shadow raytracing, procedural audio, and high-performance rendering.
+A lightweight, native **C++20 / Vulkan 1.4 / Slang (`slangc`) / SDL2** 3D game engine designed for massive 1:1 scale open-world terrain, Ray-Cone Tracing, procedural 3D meshes, procedural audio, and high-performance rendering.
 
-## Features (Beta 0.1.5)
+## Features (Beta 0.2)
 
-- **Vulkan 1.2 Core (`rfe::VulkanContext`)**: Swapchain management, D32 depth buffer, 2 frames-in-flight, device-local staging buffer, `R16_UNORM` & `RGBA8` texture uploads, negative-viewport Y-up projection.
-- **Native Raymarching & Shadow Tracing (`shaders/rfe_raymarch.slang`)**:
-  - `rfeTraceTerrainShadow`: GPU heightfield raytraced soft mountain shadows.
+- **Vulkan 1.4 Core (`rfe::VulkanContext`)**: Vulkan 1.4 API negotiation, swapchain management, D32 depth buffer, 2 frames-in-flight, device-local staging buffer, `R16_UNORM` & `RGBA8` texture uploads, negative-viewport Y-up projection.
+- **Ray-Cone Tracing & Volumetric Sun (`shaders/rfe_raymarch.slang`)**:
+  - `rfeConeTraceShadow`: Real-time Ray-Cone soft mountain shadows with angular penumbra.
+  - `rfeConeTraceSkyAO`: 6-cone hemisphere Ray-Cone Ambient Occlusion (RCAO) for valleys and ridges.
   - `rfeRaymarchVolumetricSun`: Volumetric sunbeams (god rays) & Mie atmospheric scattering.
   - `rfeRaymarchSky`: Rayleigh + Mie solar disc & sky scattering.
-- **Slang Shader Pipeline (`rfe_compile_slang_shaders`)**: CMake helper to compile `.slang` shaders directly to SPIR-V via `slangc` with `import rfe_raymarch;` support.
-- **1:1 Terrarium DEM Terrain (`rfe::Terrain`)**: Decodes Mapzen Terrarium PNGs into 64 frustum-culled Vulkan chunks, exports a GPU `R16_UNORM` heightmap for raytracing, and builds a 512×512 hypsometric contour minimap.
+- **Procedural 3D Meshes (`rfe::Mesh`)**: Indexed device-local meshes with `pos/normal/uv` (`createGeodesicDomeTent`, `createFlagPole`, `createRockBoulder`).
+- **1:1 Bicubic Terrarium DEM Terrain (`rfe::Terrain`)**: Decodes Mapzen Terrarium PNGs with Catmull-Rom bicubic interpolation into 64 frustum-culled Vulkan chunks, exports a GPU `R16_UNORM` heightmap for ray-cone tracing, and builds a 512×512 hypsometric contour minimap.
 - **Zero-Stall HUD (`rfe::HudRenderer`)**: Pre-baked `SDL2_ttf` ASCII glyph atlas rendered via push constants.
 - **Procedural Audio (`rfe::AudioEngine`)**: Lock-free 44.1 kHz stereo SDL2 synthesizer.
 

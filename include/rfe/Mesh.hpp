@@ -1,0 +1,34 @@
+#pragma once
+#include "rfe/VulkanContext.hpp"
+#include <glm/glm.hpp>
+#include <vector>
+#include <cstdint>
+
+namespace rfe {
+
+struct MeshVertex {
+    glm::vec3 pos;
+    glm::vec3 normal;
+    glm::vec2 uv;
+};
+
+class Mesh {
+public:
+    Mesh() = default;
+    ~Mesh() = default;
+
+    bool upload(const VulkanContext& ctx, const std::vector<MeshVertex>& verts, const std::vector<uint32_t>& indices);
+    void destroy(const VulkanContext& ctx);
+    void draw(VkCommandBuffer cmd) const;
+
+    static Mesh createGeodesicDomeTent(const VulkanContext& ctx, float radius = 2.4f, float height = 1.9f);
+    static Mesh createFlagPole(const VulkanContext& ctx, float height = 2.6f);
+    static Mesh createRockBoulder(const VulkanContext& ctx, float radius = 1.2f, uint32_t seed = 42);
+
+private:
+    Buffer vbo_;
+    Buffer ebo_;
+    uint32_t indexCount_ = 0;
+};
+
+} // namespace rfe
