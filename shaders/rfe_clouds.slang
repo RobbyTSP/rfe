@@ -171,28 +171,31 @@ public float4 rfeRaymarchClouds(
     if (tEnd > tStart + 50.0) {
         const int kSteps = 36;
         float phase = rfeCloudPhase(dot(rayDir, sunDir));
-        bool useYPlanes = abs(rayDir.y) > 0.14;
-        float stepY = (maxAlt - minAlt) / float(kSteps);
 
-        float marchLen = min(tEnd - tStart, 28000.0);
-        float stepT = marchLen / float(kSteps);
+        // Major-axis world-space plane slicing:
+        // Sample points lie on immutable world X, Y, or Z planes so moving or
+        // rotating the camera NEVER shifts or swims the sample slices.
+        float3 ad = abs(rayDir);
+        int axis = (ad.y >= ad.x && ad.y >= ad.z) ? 1 : ((ad.x >= ad.z) ? 0 : 2);
+        float planeStep = (axis == 1) ? 260.0 : 720.0;
+        float camCoord = (axis == 0) ? camPos.x : ((axis == 1) ? camPos.y : camPos.z);
+        float dirCoord = (axis == 0) ? rayDir.x : ((axis == 1) ? rayDir.y : rayDir.z);
+        float ds = planeStep / abs(dirCoord);
+
+        float startCoord = camCoord + dirCoord * tStart;
+        float firstPlane = (dirCoord > 0.0)
+            ? ceil(startCoord / planeStep) * planeStep
+            : floor(startCoord / planeStep) * planeStep;
+        float stepCoord = (dirCoord > 0.0) ? planeStep : -planeStep;
 
         [loop]
         for (int i = 0; i < kSteps; ++i) {
             if (transmittance < 0.03) break;
 
-            float t = 0.0;
-            float ds = 0.0;
-            if (useYPlanes) {
-                int planeIdx = (rayDir.y > 0.0) ? i : (kSteps - 1 - i);
-                float yPlane = minAlt + (float(planeIdx) + 0.5) * stepY;
-                t = (yPlane - camPos.y) / rayDir.y;
-                if (t < tStart || t > tEnd) continue;
-                ds = stepY / abs(rayDir.y);
-            } else {
-                t = tStart + (float(i) + 0.5) * stepT;
-                ds = stepT;
-            }
+            float planePos = firstPlane + float(i) * stepCoord;
+            float t = (planePos - camCoord) / dirCoord;
+            if (t < tStart) continue;
+            if (t > tEnd) break;
 
             float3 p = camPos + rayDir * t;
 
