@@ -1,4 +1,5 @@
 #include "rfe/Terrain.hpp"
+#include "rfe/Logger.hpp"
 #define STB_IMAGE_IMPLEMENTATION
 #include <stb_image.h>
 #include <cmath>
@@ -101,10 +102,9 @@ bool Terrain::loadFromTerrarium(const VulkanContext& ctx, const std::string& png
     }
     stbi_image_free(data);
 
-    std::cout << "[RFE Terrain] " << width_ << "x" << height_ << " DEM | "
-              << (worldSize_ / 1000.0f) << " km x " << (worldSize_ / 1000.0f) << " km ("
-              << (worldSize_ * worldSize_ / 1e6f) << " km^2) | Elev: "
-              << minElev_ << "m .. " << maxElev_ << "m\n";
+    RFE_LOG("Terrain", "Loaded %dx%d DEM | %.2f km x %.2f km (%.1f km^2) | Elev: %.1fm .. %.1fm",
+            width_, height_, worldSize_ / 1000.0f, worldSize_ / 1000.0f,
+            (worldSize_ * worldSize_ / 1e6f), minElev_, maxElev_);
 
     buildChunks(ctx);
     buildMinimapTexture(ctx);

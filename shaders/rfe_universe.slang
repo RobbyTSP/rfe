@@ -50,12 +50,13 @@ float3 evalStarLayer(float3 eqDir, float gridScale, float densityThresh, float b
     float rnd = univHash31(cell);
     if (rnd < densityThresh) return float3(0.0);
 
-    float3 jitter = float3(
+    // Keep star well inside its cell so halo/spikes NEVER clip into shards at cell borders
+    float3 jitter = (float3(
         univHash31(cell + 1.3),
         univHash31(cell + 2.7),
         univHash31(cell + 4.1)
-    ) - 0.5;
-    float3 starCenter = normalize(cell + 0.5 + jitter * 0.65);
+    ) - 0.5) * 0.24;
+    float3 starCenter = normalize(cell + 0.5 + jitter);
 
     // Local tangent frame around starCenter for optical diffraction spikes
     float3 upR = (abs(starCenter.y) < 0.95) ? float3(0, 1, 0) : float3(1, 0, 0);
@@ -65,15 +66,17 @@ float3 evalStarLayer(float3 eqDir, float gridScale, float densityThresh, float b
     float dx = dot(diff, tU) * gridScale;
     float dy = dot(diff, tV) * gridScale;
     float d2 = dx * dx + dy * dy;
+    float r = sqrt(d2);
 
+    // Smooth boundary mask guarantees zero shard/triangle clipping at cell edges
+    float cellFade = smoothstep(0.42, 0.14, r);
     float mag = pow(frac(rnd * 37.0), 2.0);
-    // Airy core + soft atmospheric halo + subtle 4-point optical diffraction cross
-    float core = exp(-d2 * 6.5);
-    float halo = exp(-d2 * 1.4) * 0.16;
-    float spikeH = exp(-abs(dy) * 28.0) * exp(-abs(dx) * 3.2) * 0.35 * mag;
-    float spikeV = exp(-abs(dx) * 28.0) * exp(-abs(dy) * 3.2) * 0.35 * mag;
+    float core = exp(-d2 * 22.0);
+    float halo = exp(-d2 * 6.0) * 0.18;
+    float spikeH = exp(-abs(dy) * 32.0) * exp(-abs(dx) * 6.0) * 0.30 * mag;
+    float spikeV = exp(-abs(dx) * 32.0) * exp(-abs(dy) * 6.0) * 0.30 * mag;
 
-    return starTempColor(frac(rnd * 91.0)) * (core + halo + spikeH + spikeV) * (0.40 + 1.6 * mag) * brightness;
+    return starTempColor(frac(rnd * 91.0)) * (core + halo + spikeH + spikeV) * cellFade * (0.45 + 1.6 * mag) * brightness;
 }
 
 // High-detail optical star with Airy disc, 4-way telescope diffraction spikes,

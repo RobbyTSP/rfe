@@ -1,4 +1,5 @@
 #include "rfe/VulkanContext.hpp"
+#include "rfe/Logger.hpp"
 #include <SDL2/SDL_vulkan.h>
 #include <fstream>
 #include <iostream>
@@ -29,7 +30,7 @@ bool VulkanContext::init(SDL_Window* window) {
     if (!createSyncObjects()) return false;
     if (!createDescriptorPool()) return false;
 
-    std::cout << "[RFE Beta 0.2] Vulkan initialized (" << swapExtent_.width << "x" << swapExtent_.height << ")\n";
+    RFE_LOG("RFE", "Vulkan initialized (%ux%u, swapImages=%zu)", swapExtent_.width, swapExtent_.height, swapImages_.size());
     return true;
 }
 
@@ -90,8 +91,8 @@ bool VulkanContext::createInstance() {
     app.engineVersion = VK_MAKE_VERSION(0, 2, 0);
     app.apiVersion = targetApi;
 
-    std::cout << "[RFE] Vulkan API: " << VK_API_VERSION_MAJOR(targetApi) << "."
-              << VK_API_VERSION_MINOR(targetApi) << "." << VK_API_VERSION_PATCH(targetApi) << "\n";
+    RFE_LOG("Vulkan", "Instance API %u.%u.%u", VK_API_VERSION_MAJOR(targetApi),
+            VK_API_VERSION_MINOR(targetApi), VK_API_VERSION_PATCH(targetApi));
 
     VkInstanceCreateInfo ci{};
     ci.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
@@ -150,7 +151,7 @@ bool VulkanContext::pickPhysicalDevice() {
 
     VkPhysicalDeviceProperties props;
     vkGetPhysicalDeviceProperties(physDevice_, &props);
-    std::cout << "[RFE] GPU: " << props.deviceName << "\n";
+    RFE_LOG("Vulkan", "GPU: %s (Driver %u)", props.deviceName, props.driverVersion);
     return true;
 }
 

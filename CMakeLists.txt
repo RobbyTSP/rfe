@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(RocollyFoxyEngine VERSION 0.3.5 LANGUAGES CXX)
+project(RocollyFoxyEngine VERSION 0.3.5.4 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -38,6 +38,7 @@ function(rfe_compile_slang_shaders TARGET_NAME OUT_DIR)
 endfunction()
 
 add_library(rfe_engine STATIC
+    src/Logger.cpp
     src/VulkanContext.cpp
     src/Terrain.cpp
     src/Mesh.cpp
