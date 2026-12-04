@@ -87,7 +87,7 @@ float remap(float val, float lo, float hi, float newLo, float newHi) {
 }
 
 // Sample sculpted 3D Perlin-Worley cloud density at worldPos
-public float rfeSampleCloudDensity(float3 p, float time, float weatherMode, out float outStormGlow, out float outHeightNorm) {
+public float rfeSampleCloudDensity(float3 p, float time, float weatherMode, bool fastShadow, out float outStormGlow, out float outHeightNorm) {
     outStormGlow = 0.0;
     outHeightNorm = 0.5;
     float density = 0.0;
@@ -114,13 +114,13 @@ public float rfeSampleCloudDensity(float3 p, float time, float weatherMode, out 
         float3 q = (p + wind) * 0.00024;
         float coverage = cloudNoise3D(q * 0.75);
         float perlin = cloudFbm3D(q * 1.4);
-        float worley = cloudWorley3D(q * 2.2);
+        float worley = fastShadow ? perlin : cloudWorley3D(q * 2.2);
         // Perlin-Worley blend + fine detail erosion
         float baseShape = remap(perlin, -(1.0 - worley) * 0.45, 1.0, 0.0, 1.0) * coverage;
         float baseCloud = max(0.0, baseShape * profile - 0.22);
 
         if (baseCloud > 0.001) {
-            float detailErosion = cloudWorley3D((p + wind * 1.3) * 0.0011);
+            float detailErosion = fastShadow ? 0.85 : cloudWorley3D((p + wind * 1.3) * 0.0011);
             float dCumulus = max(0.0, baseCloud - (1.0 - detailErosion) * 0.14) * 3.8;
             density += dCumulus;
             outHeightNorm = hNorm;
@@ -140,8 +140,8 @@ public float rfeSampleCloudDensity(float3 p, float time, float weatherMode, out 
         if (radialMask > 0.01) {
             float vProf = smoothstep(0.0, 0.08, hNorm) * (1.0 - smoothstep(0.84, 1.0, hNorm));
             float3 qp = (p + wind * 1.2) * 0.00038;
-            float worleyCB = cloudWorley3D(qp * 1.8);
             float fbmCB = cloudFbm3D(qp);
+            float worleyCB = fastShadow ? fbmCB : cloudWorley3D(qp * 1.8);
             float sculpted = lerp(fbmCB * 0.65 + worleyCB * 0.45, 0.68, smoothstep(0.75, 0.95, hNorm) * 0.40);
             float cbGain = (weatherMode == 2.0) ? 3.8 : 2.8;
             float dCB = max(0.0, sculpted - 0.33) * radialMask * vProf * cbGain;
@@ -157,10 +157,10 @@ public float rfeSampleCloudDensity(float3 p, float time, float weatherMode, out 
     return density;
 }
 
-// Compatibility overload
+// Compatibility overloads
 public float rfeSampleCloudDensity(float3 p, float time, float weatherMode, out float outStormGlow) {
     float h = 0.5;
-    return rfeSampleCloudDensity(p, time, weatherMode, outStormGlow, h);
+    return rfeSampleCloudDensity(p, time, weatherMode, false, outStormGlow, h);
 }
 
 // 4. CIRRUS (10,800m - 13,500m): Curved high-altitude ice-crystal wisps
@@ -234,16 +234,16 @@ public float4 rfeRaymarchClouds(
 
             float stormGlow = 0.0;
             float hNorm = 0.5;
-            float dens = rfeSampleCloudDensity(p, time, weatherMode, stormGlow, hNorm);
+            float dens = rfeSampleCloudDensity(p, time, weatherMode, false, stormGlow, hNorm);
             if (dens > 0.002) {
-                // 5-step exponential light march toward sun for rich 3D self-shadowing
+                // 5-step exponential light march toward sun (fast shadow mode for smooth 144+ FPS)
                 float sunDens = 0.0;
                 float g1 = 0.0, h1 = 0.0;
-                sunDens += rfeSampleCloudDensity(p + sunDir * 110.0,  time, weatherMode, g1, h1) * 110.0;
-                sunDens += rfeSampleCloudDensity(p + sunDir * 280.0,  time, weatherMode, g1, h1) * 170.0;
-                sunDens += rfeSampleCloudDensity(p + sunDir * 560.0,  time, weatherMode, g1, h1) * 280.0;
-                sunDens += rfeSampleCloudDensity(p + sunDir * 1050.0, time, weatherMode, g1, h1) * 490.0;
-                sunDens += rfeSampleCloudDensity(p + sunDir * 1850.0, time, weatherMode, g1, h1) * 800.0;
+                sunDens += rfeSampleCloudDensity(p + sunDir * 110.0,  time, weatherMode, true, g1, h1) * 110.0;
+                sunDens += rfeSampleCloudDensity(p + sunDir * 280.0,  time, weatherMode, true, g1, h1) * 170.0;
+                sunDens += rfeSampleCloudDensity(p + sunDir * 560.0,  time, weatherMode, true, g1, h1) * 280.0;
+                sunDens += rfeSampleCloudDensity(p + sunDir * 1050.0, time, weatherMode, true, g1, h1) * 490.0;
+                sunDens += rfeSampleCloudDensity(p + sunDir * 1850.0, time, weatherMode, true, g1, h1) * 800.0;
 
                 float beer = exp(-sunDens * 0.0020);
                 float powder = 1.0 - exp(-dens * ds * 0.010);
