@@ -45,43 +45,48 @@ float3 starTempColor(float t) {
     return float3(1.00, 0.68, 0.45);
 }
 
-float3 evalStarLayer(float3 eqDir, float gridScale, float densityThresh, float brightness) {
-    float3 cell = floor(eqDir * gridScale);
+float3 evalStarLayer(float3 eqDir, float pxSize, float gridScale, float densityThresh, float brightness) {
+    float3 scaled = eqDir * gridScale;
+    float3 cell = floor(scaled);
     float rnd = univHash31(cell);
     if (rnd < densityThresh) return float3(0.0);
 
-    // Keep star well inside its cell so halo/spikes NEVER clip into shards at cell borders
     float3 jitter = (float3(
         univHash31(cell + 1.3),
         univHash31(cell + 2.7),
         univHash31(cell + 4.1)
-    ) - 0.5) * 0.24;
+    ) - 0.5) * 0.28;
     float3 starCenter = normalize(cell + 0.5 + jitter);
 
-    // Local tangent frame around starCenter for optical diffraction spikes
+    // Distance in SCREEN PIXELS (so stars stay crisp 1.5px points even at 250x Telescope zoom!)
+    float3 diff = eqDir - starCenter;
+    float angDist = length(diff);
+    float pixDist = angDist / max(pxSize, 1e-6);
+    if (pixDist > 6.5) return float3(0.0);
+
+    // Guarantee star never touches cube-cell wall
+    float3 cellLocal = abs(scaled - (cell + 0.5));
+    float wallFade = smoothstep(0.48, 0.36, max(cellLocal.x, max(cellLocal.y, cellLocal.z)));
+
+    float mag = pow(frac(rnd * 37.0), 2.2);
+    float core = exp(-pixDist * pixDist * (0.85 - 0.35 * mag));
+    float halo = exp(-pixDist * pixDist * 0.14) * 0.18 * mag;
+
+    // Subtle 4-way optical diffraction spikes in screen pixels for brightest stars
     float3 upR = (abs(starCenter.y) < 0.95) ? float3(0, 1, 0) : float3(1, 0, 0);
     float3 tU = normalize(cross(upR, starCenter));
     float3 tV = normalize(cross(starCenter, tU));
-    float3 diff = eqDir - starCenter;
-    float dx = dot(diff, tU) * gridScale;
-    float dy = dot(diff, tV) * gridScale;
-    float d2 = dx * dx + dy * dy;
-    float r = sqrt(d2);
+    float pxX = dot(diff, tU) / max(pxSize, 1e-6);
+    float pxY = dot(diff, tV) / max(pxSize, 1e-6);
+    float spike = (exp(-abs(pxY) * 1.4) * exp(-abs(pxX) * 0.35) +
+                   exp(-abs(pxX) * 1.4) * exp(-abs(pxY) * 0.35)) * 0.35 * mag;
 
-    // Smooth boundary mask guarantees zero shard/triangle clipping at cell edges
-    float cellFade = smoothstep(0.42, 0.14, r);
-    float mag = pow(frac(rnd * 37.0), 2.0);
-    float core = exp(-d2 * 22.0);
-    float halo = exp(-d2 * 6.0) * 0.18;
-    float spikeH = exp(-abs(dy) * 32.0) * exp(-abs(dx) * 6.0) * 0.30 * mag;
-    float spikeV = exp(-abs(dx) * 32.0) * exp(-abs(dy) * 6.0) * 0.30 * mag;
-
-    return starTempColor(frac(rnd * 91.0)) * (core + halo + spikeH + spikeV) * cellFade * (0.45 + 1.6 * mag) * brightness;
+    return starTempColor(frac(rnd * 91.0)) * (core + halo + spike) * wallFade * (0.45 + 1.8 * mag) * brightness;
 }
 
 // High-detail optical star with Airy disc, 4-way telescope diffraction spikes,
 // and resolved photosphere / binary companions when zoomed in!
-float3 renderBrightOpticalStar(int idx, float3 eqDir, float3 starDir, float3 baseCol, float time) {
+float3 renderBrightOpticalStar(int idx, float3 eqDir, float pxSize, float3 starDir, float3 baseCol, float time) {
     float cosA = dot(eqDir, starDir);
     if (cosA < 0.992) return float3(0.0);
 
@@ -92,31 +97,33 @@ float3 renderBrightOpticalStar(int idx, float3 eqDir, float3 starDir, float3 bas
     float dx = dot(eqDir, tU);
     float dy = dot(eqDir, tV);
     float r = sqrt(dx * dx + dy * dy);
+    float pxX = dx / max(pxSize, 1e-6);
+    float pxY = dy / max(pxSize, 1e-6);
+    float pxR = r / max(pxSize, 1e-6);
 
-    // Optical diffraction spikes (crisp 4-point telescope cross)
-    float spike = exp(-abs(dy) * 3800.0) * exp(-abs(dx) * 180.0)
-                + exp(-abs(dx) * 3800.0) * exp(-abs(dy) * 180.0);
-    // Airy disc + outer optical rings
-    float airy = exp(-r * r * 1200000.0) * 4.5 + exp(-r * r * 65000.0) * 0.45;
-    float airyRing = exp(-pow((r - 0.0014) * 2400.0, 2.0)) * 0.28;
+    // Optical diffraction spikes in screen pixels (crisp at every zoom level!)
+    float spike = exp(-abs(pxY) * 1.2) * exp(-abs(pxX) * 0.08)
+                + exp(-abs(pxX) * 1.2) * exp(-abs(pxY) * 0.08);
+    // Crisp Airy core in screen pixels + soft glow
+    float airy = exp(-pxR * pxR * 0.38) * 3.8 + exp(-pxR * pxR * 0.03) * 0.45;
 
-    float3 col = baseCol * (airy + airyRing + spike * 1.4);
+    float3 col = baseCol * (airy + spike * 1.15);
 
     // Resolved supergiant photosphere (Betelgeuse idx=2) at high telescope zoom
-    if (idx == 2 && r < 0.00095) {
-        float z = sqrt(max(0.0, 1.0 - (r / 0.00095) * (r / 0.00095)));
-        float3 localN = normalize(float3(dx / 0.00095, dy / 0.00095, z));
+    if (idx == 2 && r < 0.00055) {
+        float z = sqrt(max(0.0, 1.0 - (r / 0.00055) * (r / 0.00055)));
+        float3 localN = normalize(float3(dx / 0.00055, dy / 0.00055, z));
         float gran = univFbm3(localN * 5.0 + float3(time * 0.03, 0.0, 0.0));
         float3 photosphere = lerp(float3(0.85, 0.25, 0.08), float3(1.0, 0.78, 0.42), smoothstep(0.3, 0.75, gran));
         float limbDark = pow(z, 0.45);
-        col = lerp(col, photosphere * limbDark * 3.8, smoothstep(0.00095, 0.00080, r));
+        col = lerp(col, photosphere * limbDark * 3.8, smoothstep(0.00055, 0.00045, r));
     }
 
     // Resolved binary companions (Polaris B idx=0, Sirius B idx=1)
     if (idx == 0 || idx == 1) {
-        float2 compOff = (idx == 0) ? float2(0.0018, 0.0012) : float2(-0.0016, 0.0011);
-        float cr = length(float2(dx, dy) - compOff);
-        float compGlow = exp(-cr * cr * 3500000.0) * 2.4;
+        float2 compOff = (idx == 0) ? float2(0.0014, 0.0009) : float2(-0.0012, 0.0008);
+        float cPxR = length(float2(dx, dy) - compOff) / max(pxSize, 1e-6);
+        float compGlow = exp(-cPxR * cPxR * 0.55) * 2.2;
         float3 compCol = (idx == 0) ? float3(0.90, 0.92, 1.0) : float3(0.65, 0.85, 1.0);
         col += compCol * compGlow;
     }
@@ -277,6 +284,7 @@ public float3 rfeEvalUniverse(
     if (rayDir.y < -0.02) return float3(0.0);
     float horizonFade = smoothstep(-0.01, 0.08, rayDir.y);
     float3 eqDir = normalize(mul((float3x3)worldToEquatorial, rayDir));
+    float pxSize = length(fwidth(eqDir));
 
     float3 col = float3(0.0);
 
@@ -292,8 +300,8 @@ public float3 rfeEvalUniverse(
         mwColor *= smoothstep(0.25, 0.78, mwCloud) * (1.0 - smoothstep(0.42, 0.72, mwDust) * 0.75);
         col += mwColor * galBand * 0.55;
 
-        col += evalStarLayer(eqDir, 90.0,  0.962, 1.25);
-        col += evalStarLayer(eqDir, 155.0, 0.950, 0.65);
+        col += evalStarLayer(eqDir, pxSize, 90.0,  0.962, 1.25);
+        col += evalStarLayer(eqDir, pxSize, 155.0, 0.950, 0.65);
 
         const float3 brightDirs[5] = {
             float3( 0.008,  0.008,  0.9999), // Polaris
@@ -311,7 +319,7 @@ public float3 rfeEvalUniverse(
         };
         [unroll]
         for (int i = 0; i < 5; ++i) {
-            col += renderBrightOpticalStar(i, eqDir, normalize(brightDirs[i]), brightCols[i], time);
+            col += renderBrightOpticalStar(i, eqDir, pxSize, normalize(brightDirs[i]), brightCols[i], time);
         }
         col *= starVisibility;
     }

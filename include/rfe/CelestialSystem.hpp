@@ -8,34 +8,32 @@ namespace rfe {
 
 struct NamedCelestialBody {
     std::string name;
-    glm::vec3 worldDir;
+    glm::dvec3 worldDir;
     glm::vec4 color;
-    float altDeg;
+    double altDeg;
     bool isPlanet;
 };
 
 struct CelestialState {
-    glm::vec3 sunDir{0.0f, 1.0f, 0.0f};
+    glm::dvec3 sunDir{0.0, 1.0, 0.0};
     glm::vec3 sunColor{1.3f, 1.3f, 1.2f};
-    glm::vec3 moonDir{0.0f, -1.0f, 0.0f};
+    glm::dvec3 moonDir{0.0, -1.0, 0.0};
     glm::vec3 moonColor{0.18f, 0.24f, 0.36f};
-    glm::vec3 activeLightDir{0.0f, 1.0f, 0.0f};
+    glm::dvec3 activeLightDir{0.0, 1.0, 0.0};
     glm::vec3 activeLightColor{1.3f, 1.3f, 1.2f};
     glm::vec3 skyZenith{0.04f, 0.11f, 0.34f};
     glm::vec3 skyHorizon{0.48f, 0.65f, 0.85f};
-    glm::mat4 worldToEquatorial{1.0f};
+    glm::dmat4 worldToEquatorial{1.0};
     std::array<glm::vec4, 4> planetDirs{};
     std::array<glm::vec4, 4> planetColors{};
     std::vector<NamedCelestialBody> namedBodies;
-    float starVisibility = 0.0f;
-    float lstHours = 0.0f;
+    double starVisibility = 0.0;
+    double lstHours = 0.0;
 };
 
 class CelestialSystem {
 public:
-    // Computes astronomically accurate Sun, Moon, Planets, and Equatorial matrix
-    // for observer at (latDeg, lonDeg) at given local solar hour [0..24) and dayOfYear [1..365].
-    static CelestialState compute(float localSolarHour, float latDeg = 27.9881f, float lonDeg = 86.9250f, int dayOfYear = 338);
+    static CelestialState compute(double localSolarHour, double latDeg = 27.9881, double lonDeg = 86.9250, int dayOfYear = 338);
 };
 
 } // namespace rfe
