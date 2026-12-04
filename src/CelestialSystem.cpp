@@ -54,13 +54,17 @@ CelestialState CelestialSystem::compute(double localSolarHour, double latDeg, do
     );
 
     struct PlanetDef { const char* name; double raH; double decDeg; float magScale; glm::vec3 col; };
-    const PlanetDef planets[4] = {
-        {"VENUS",   std::fmod(sunRaHours + 2.6, 24.0), -18.5, 1.35f, {1.00f, 0.96f, 0.86f}},
-        {"MARS",    6.85,  23.2, 1.15f, {1.00f, 0.52f, 0.34f}},
-        {"JUPITER", 4.95,  21.8, 1.30f, {0.98f, 0.90f, 0.76f}},
-        {"SATURN",  23.15, -7.2, 1.00f, {0.95f, 0.86f, 0.65f}}
+    const PlanetDef planets[8] = {
+        {"VENUS",    std::fmod(sunRaHours + 2.6, 24.0), -18.5, 1.35f, {1.00f, 0.96f, 0.86f}},
+        {"MARS",     6.85,  23.2, 1.15f, {1.00f, 0.52f, 0.34f}},
+        {"JUPITER",  4.95,  21.8, 1.30f, {0.98f, 0.90f, 0.76f}},
+        {"SATURN",  23.15,  -7.2, 1.05f, {0.95f, 0.86f, 0.65f}},
+        {"CERES",    9.42,  21.5, 0.75f, {0.72f, 0.72f, 0.74f}},
+        {"PLUTO",   20.38, -22.8, 0.65f, {0.86f, 0.76f, 0.68f}},
+        {"ERIS",     1.72,  -1.2, 0.60f, {0.92f, 0.94f, 0.98f}},
+        {"MAKEMAKE",13.18,  25.4, 0.62f, {0.88f, 0.62f, 0.48f}}
     };
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 8; ++i) {
         glm::dvec3 pDir = equatorialToWorld(planets[i].raH, planets[i].decDeg, s.lstHours, latDeg);
         s.planetDirs[i] = glm::vec4(static_cast<float>(pDir.x), static_cast<float>(pDir.y), static_cast<float>(pDir.z), planets[i].magScale);
         s.planetColors[i] = glm::vec4(planets[i].col, 1.0f);

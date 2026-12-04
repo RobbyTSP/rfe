@@ -24,8 +24,8 @@ struct CelestialState {
     glm::vec3 skyZenith{0.04f, 0.11f, 0.34f};
     glm::vec3 skyHorizon{0.48f, 0.65f, 0.85f};
     glm::dmat4 worldToEquatorial{1.0};
-    std::array<glm::vec4, 4> planetDirs{};
-    std::array<glm::vec4, 4> planetColors{};
+    std::array<glm::vec4, 8> planetDirs{};
+    std::array<glm::vec4, 8> planetColors{};
     std::vector<NamedCelestialBody> namedBodies;
     double starVisibility = 0.0;
     double lstHours = 0.0;
