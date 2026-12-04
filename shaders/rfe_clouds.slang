@@ -169,32 +169,15 @@ public float4 rfeRaymarchClouds(
     }
 
     if (tEnd > tStart + 50.0) {
-        const int kSteps = 36;
+        const int kSteps = 32;
         float phase = rfeCloudPhase(dot(rayDir, sunDir));
-
-        // Major-axis world-space plane slicing:
-        // Sample points lie on immutable world X, Y, or Z planes so moving or
-        // rotating the camera NEVER shifts or swims the sample slices.
-        float3 ad = abs(rayDir);
-        int axis = (ad.y >= ad.x && ad.y >= ad.z) ? 1 : ((ad.x >= ad.z) ? 0 : 2);
-        float planeStep = (axis == 1) ? 260.0 : 720.0;
-        float camCoord = (axis == 0) ? camPos.x : ((axis == 1) ? camPos.y : camPos.z);
-        float dirCoord = (axis == 0) ? rayDir.x : ((axis == 1) ? rayDir.y : rayDir.z);
-        float ds = planeStep / abs(dirCoord);
-
-        float startCoord = camCoord + dirCoord * tStart;
-        float firstPlane = (dirCoord > 0.0)
-            ? ceil(startCoord / planeStep) * planeStep
-            : floor(startCoord / planeStep) * planeStep;
-        float stepCoord = (dirCoord > 0.0) ? planeStep : -planeStep;
+        const float ds = 680.0;
 
         [loop]
         for (int i = 0; i < kSteps; ++i) {
             if (transmittance < 0.03) break;
 
-            float planePos = firstPlane + float(i) * stepCoord;
-            float t = (planePos - camCoord) / dirCoord;
-            if (t < tStart) continue;
+            float t = tStart + (float(i) + 0.5) * ds;
             if (t > tEnd) break;
 
             float3 p = camPos + rayDir * t;

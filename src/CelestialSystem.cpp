@@ -68,17 +68,47 @@ CelestialState CelestialSystem::compute(float localSolarHour, float latDeg, floa
     );
 
     // Real Planets (J2000-style ecliptic positions for early December sky)
-    struct PlanetDef { float raH; float decDeg; float magScale; glm::vec3 col; };
+    struct PlanetDef { const char* name; float raH; float decDeg; float magScale; glm::vec3 col; };
     const PlanetDef planets[4] = {
-        {std::fmod(sunRaHours + 2.6f, 24.0f), -18.5f, 1.35f, {1.00f, 0.96f, 0.86f}}, // Venus (Evening Star)
-        {6.85f,  23.2f, 1.15f, {1.00f, 0.52f, 0.34f}}, // Mars (near Gemini/Orion)
-        {4.95f,  21.8f, 1.30f, {0.98f, 0.90f, 0.76f}}, // Jupiter (near Taurus)
-        {23.15f, -7.2f, 1.00f, {0.95f, 0.86f, 0.65f}}  // Saturn (near Aquarius)
+        {"VENUS",   std::fmod(sunRaHours + 2.6f, 24.0f), -18.5f, 1.35f, {1.00f, 0.96f, 0.86f}},
+        {"MARS",    6.85f,  23.2f, 1.15f, {1.00f, 0.52f, 0.34f}},
+        {"JUPITER", 4.95f,  21.8f, 1.30f, {0.98f, 0.90f, 0.76f}},
+        {"SATURN",  23.15f, -7.2f, 1.00f, {0.95f, 0.86f, 0.65f}}
     };
     for (int i = 0; i < 4; ++i) {
         glm::vec3 pDir = equatorialToWorld(planets[i].raH, planets[i].decDeg, s.lstHours, latDeg);
         s.planetDirs[i] = glm::vec4(pDir, planets[i].magScale);
         s.planetColors[i] = glm::vec4(planets[i].col, 1.0f);
+        float altDeg = glm::degrees(std::asin(std::clamp(pDir.y, -1.0f, 1.0f)));
+        s.namedBodies.push_back({planets[i].name, pDir, glm::vec4(planets[i].col, 1.0f), altDeg, true});
+    }
+
+    // Moon named entry
+    {
+        float altDeg = glm::degrees(std::asin(std::clamp(s.moonDir.y, -1.0f, 1.0f)));
+        s.namedBodies.push_back({"MOON", s.moonDir, {0.82f, 0.88f, 1.0f, 1.0f}, altDeg, true});
+    }
+
+    // Real J2000 Bright Stars
+    struct StarDef { const char* name; float raH; float decDeg; glm::vec3 col; };
+    const StarDef stars[] = {
+        {"POLARIS",    2.530f,  89.264f, {1.00f, 0.96f, 0.85f}},
+        {"SIRIUS",     6.752f, -16.716f, {0.78f, 0.90f, 1.00f}},
+        {"BETELGEUSE", 5.919f,   7.407f, {1.00f, 0.65f, 0.42f}},
+        {"RIGEL",      5.242f,  -8.202f, {0.72f, 0.86f, 1.00f}},
+        {"VEGA",      18.615f,  38.784f, {0.82f, 0.92f, 1.00f}},
+        {"ALDEBARAN",  4.598f,  16.509f, {1.00f, 0.74f, 0.48f}},
+        {"CAPELLA",    5.278f,  45.998f, {1.00f, 0.92f, 0.72f}},
+        {"PROCYON",    7.655f,   5.225f, {0.96f, 0.96f, 1.00f}},
+        {"ARCTURUS",  14.261f,  19.182f, {1.00f, 0.76f, 0.46f}},
+        {"ALTAIR",    19.846f,   8.868f, {0.88f, 0.94f, 1.00f}},
+        {"ANTARES",   16.490f, -26.432f, {1.00f, 0.52f, 0.36f}},
+        {"SPICA",     13.420f, -11.161f, {0.76f, 0.88f, 1.00f}}
+    };
+    for (const auto& st : stars) {
+        glm::vec3 sDir = equatorialToWorld(st.raH, st.decDeg, s.lstHours, latDeg);
+        float altDeg = glm::degrees(std::asin(std::clamp(sDir.y, -1.0f, 1.0f)));
+        s.namedBodies.push_back({st.name, sDir, glm::vec4(st.col, 0.9f), altDeg, false});
     }
 
     // Atmospheric sky & lighting curves from Sun elevation

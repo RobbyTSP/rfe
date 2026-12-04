@@ -1,8 +1,18 @@
 #pragma once
 #include <glm/glm.hpp>
 #include <array>
+#include <vector>
+#include <string>
 
 namespace rfe {
+
+struct NamedCelestialBody {
+    std::string name;
+    glm::vec3 worldDir;
+    glm::vec4 color;
+    float altDeg;
+    bool isPlanet;
+};
 
 struct CelestialState {
     glm::vec3 sunDir{0.0f, 1.0f, 0.0f};
@@ -14,9 +24,9 @@ struct CelestialState {
     glm::vec3 skyZenith{0.04f, 0.11f, 0.34f};
     glm::vec3 skyHorizon{0.48f, 0.65f, 0.85f};
     glm::mat4 worldToEquatorial{1.0f};
-    // 0: Venus, 1: Mars, 2: Jupiter, 3: Saturn (xyz = world dir, w = brightness/size)
     std::array<glm::vec4, 4> planetDirs{};
     std::array<glm::vec4, 4> planetColors{};
+    std::vector<NamedCelestialBody> namedBodies;
     float starVisibility = 0.0f;
     float lstHours = 0.0f;
 };

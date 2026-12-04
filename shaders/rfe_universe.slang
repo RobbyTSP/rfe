@@ -56,9 +56,10 @@ float3 evalStarLayer(float3 eqDir, float gridScale, float densityThresh, float b
     ) - 0.5;
     float3 starCenter = normalize(cell + 0.5 + jitter * 0.65);
     float d = length(eqDir - starCenter) * gridScale;
-    float core = exp(-d * d * 18.0);
+    // Pixel-safe soft falloff so stars never sub-pixel shimmer when moving
+    float core = exp(-d * d * 5.2);
     float mag = pow(frac(rnd * 37.0), 2.0);
-    return starTempColor(frac(rnd * 91.0)) * core * (0.35 + 1.8 * mag) * brightness;
+    return starTempColor(frac(rnd * 91.0)) * core * (0.35 + 1.5 * mag) * brightness;
 }
 
 public float3 rfeEvalUniverse(
@@ -91,10 +92,9 @@ public float3 rfeEvalUniverse(
         mwColor *= smoothstep(0.25, 0.78, mwCloud) * (1.0 - smoothstep(0.42, 0.72, mwDust) * 0.75);
         col += mwColor * galBand * 0.55;
 
-        // Multi-scale J2000 sidereal starfield
-        col += evalStarLayer(eqDir, 110.0, 0.965, 1.35);
-        col += evalStarLayer(eqDir, 220.0, 0.955, 0.75);
-        col += evalStarLayer(eqDir, 380.0, 0.940, 0.38);
+        // Multi-scale J2000 sidereal starfield (anti-aliased grid scales)
+        col += evalStarLayer(eqDir, 90.0,  0.962, 1.25);
+        col += evalStarLayer(eqDir, 155.0, 0.950, 0.65);
 
         // Famous Landmark Stars (Polaris, Sirius, Betelgeuse, Rigel, Vega)
         const float3 brightDirs[5] = {
