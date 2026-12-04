@@ -1,9 +1,14 @@
-# RFE — Rocolly Foxy Engine (Beta 0.2)
+# RFE — Rocolly Foxy Engine (Beta 0.3)
 
-A lightweight, native **C++20 / Vulkan 1.4 / Slang (`slangc`) / SDL2** 3D game engine designed for massive 1:1 scale open-world terrain, Ray-Cone Tracing, procedural 3D meshes, procedural audio, and high-performance rendering.
+A lightweight, native **C++20 / Vulkan 1.4 / Slang (`slangc`) / SDL2** 3D game engine designed for massive 1:1 scale open-world terrain, physically-based volumetric clouds, Ray-Cone Tracing, procedural 3D meshes, procedural audio, and high-performance rendering.
 
-## Features (Beta 0.2)
+## Features (Beta 0.3)
 
+- **Physically-Based Volumetric Clouds (`shaders/rfe_clouds.slang`)**:
+  - **Stratus** (4,600–5,700 m): Orographic valley cloud sea & layered sheets.
+  - **Cumulus** (5,900–7,500 m): Flat-base convective cauliflower puffs with dual-lobe Henyey-Greenstein silver lining.
+  - **Cumulonimbus** (5,600–12,800 m): Towering glaciated anvil storm cell with Beer-Powder self-shadowing & internal lightning.
+  - **Cirrus** (10,800–13,500 m): High-altitude jetstream ice-crystal wisps catching Alpenglow.
 - **Vulkan 1.4 Core (`rfe::VulkanContext`)**: Vulkan 1.4 API negotiation, swapchain management, D32 depth buffer, 2 frames-in-flight, device-local staging buffer, `R16_UNORM` & `RGBA8` texture uploads, negative-viewport Y-up projection.
 - **Ray-Cone Tracing & Volumetric Sun (`shaders/rfe_raymarch.slang`)**:
   - `rfeConeTraceShadow`: Real-time Ray-Cone soft mountain shadows with angular penumbra.
