@@ -1,8 +1,12 @@
-# RFE — Rocolly Foxy Engine (Beta 0.3)
+# RFE — Rocolly Foxy Engine (Beta 0.3.5)
 
-A lightweight, native **C++20 / Vulkan 1.4 / Slang (`slangc`) / SDL2** 3D game engine designed for massive 1:1 scale open-world terrain, physically-based volumetric clouds, Ray-Cone Tracing, procedural 3D meshes, procedural audio, and high-performance rendering.
+A lightweight, native **C++20 / Vulkan 1.4 / Slang (`slangc`) / SDL2** 3D game engine designed for massive 1:1 scale open-world terrain, physically-based volumetric clouds, astronomically accurate day-night universe, Ray-Cone Tracing, procedural 3D meshes, procedural audio, and high-performance rendering.
 
-## Features (Beta 0.3)
+## Features (Beta 0.3.5)
+
+- **Astronomical Day-Night Cycle & Universe (`rfe::CelestialSystem` + `shaders/rfe_universe.slang`)**:
+  - Real J2000 Equatorial → Horizontal (`Azimuth/Altitude`) coordinate transform for any observer latitude/longitude (e.g. Mt. Everest `27.9881° N, 86.9250° E`).
+  - Sidereal starfield, tilted Milky Way galactic plane (62.87°), landmark stars (Polaris fixed at 28° N, Sirius, Betelgeuse, Rigel, Vega), real Planets (Venus, Mars, Jupiter, Saturn), and phased Moon with lunar maria.
 
 - **Physically-Based Volumetric Clouds (`shaders/rfe_clouds.slang`)**:
   - **Stratus** (4,600–5,700 m): Orographic valley cloud sea & layered sheets.
