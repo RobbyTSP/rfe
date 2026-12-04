@@ -237,9 +237,21 @@ bool VulkanContext::createSwapchain() {
         ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
     }
 
+    uint32_t pmCount = 0;
+    vkGetPhysicalDeviceSurfacePresentModesKHR(physDevice_, surface_, &pmCount, nullptr);
+    std::vector<VkPresentModeKHR> pModes(pmCount);
+    vkGetPhysicalDeviceSurfacePresentModesKHR(physDevice_, surface_, &pmCount, pModes.data());
+    VkPresentModeKHR chosenPresent = VK_PRESENT_MODE_FIFO_KHR;
+    for (auto pm : pModes) {
+        if (pm == VK_PRESENT_MODE_MAILBOX_KHR) {
+            chosenPresent = pm;
+            break;
+        }
+    }
+
     ci.preTransform = caps.currentTransform;
     ci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-    ci.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+    ci.presentMode = chosenPresent;
     ci.clipped = VK_TRUE;
 
     if (vkCreateSwapchainKHR(device_, &ci, nullptr, &swapchain_) != VK_SUCCESS) {
