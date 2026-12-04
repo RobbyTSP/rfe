@@ -56,10 +56,69 @@ float3 evalStarLayer(float3 eqDir, float gridScale, float densityThresh, float b
         univHash31(cell + 4.1)
     ) - 0.5;
     float3 starCenter = normalize(cell + 0.5 + jitter * 0.65);
-    float d = length(eqDir - starCenter) * gridScale;
-    float core = exp(-d * d * 5.2);
+
+    // Local tangent frame around starCenter for optical diffraction spikes
+    float3 upR = (abs(starCenter.y) < 0.95) ? float3(0, 1, 0) : float3(1, 0, 0);
+    float3 tU = normalize(cross(upR, starCenter));
+    float3 tV = normalize(cross(starCenter, tU));
+    float3 diff = eqDir - starCenter;
+    float dx = dot(diff, tU) * gridScale;
+    float dy = dot(diff, tV) * gridScale;
+    float d2 = dx * dx + dy * dy;
+
     float mag = pow(frac(rnd * 37.0), 2.0);
-    return starTempColor(frac(rnd * 91.0)) * core * (0.35 + 1.5 * mag) * brightness;
+    // Airy core + soft atmospheric halo + subtle 4-point optical diffraction cross
+    float core = exp(-d2 * 6.5);
+    float halo = exp(-d2 * 1.4) * 0.16;
+    float spikeH = exp(-abs(dy) * 28.0) * exp(-abs(dx) * 3.2) * 0.35 * mag;
+    float spikeV = exp(-abs(dx) * 28.0) * exp(-abs(dy) * 3.2) * 0.35 * mag;
+
+    return starTempColor(frac(rnd * 91.0)) * (core + halo + spikeH + spikeV) * (0.40 + 1.6 * mag) * brightness;
+}
+
+// High-detail optical star with Airy disc, 4-way telescope diffraction spikes,
+// and resolved photosphere / binary companions when zoomed in!
+float3 renderBrightOpticalStar(int idx, float3 eqDir, float3 starDir, float3 baseCol, float time) {
+    float cosA = dot(eqDir, starDir);
+    if (cosA < 0.992) return float3(0.0);
+
+    float3 upR = (abs(starDir.y) < 0.95) ? float3(0, 1, 0) : float3(1, 0, 0);
+    float3 tU = normalize(cross(upR, starDir));
+    float3 tV = normalize(cross(starDir, tU));
+
+    float dx = dot(eqDir, tU);
+    float dy = dot(eqDir, tV);
+    float r = sqrt(dx * dx + dy * dy);
+
+    // Optical diffraction spikes (crisp 4-point telescope cross)
+    float spike = exp(-abs(dy) * 3800.0) * exp(-abs(dx) * 180.0)
+                + exp(-abs(dx) * 3800.0) * exp(-abs(dy) * 180.0);
+    // Airy disc + outer optical rings
+    float airy = exp(-r * r * 1200000.0) * 4.5 + exp(-r * r * 65000.0) * 0.45;
+    float airyRing = exp(-pow((r - 0.0014) * 2400.0, 2.0)) * 0.28;
+
+    float3 col = baseCol * (airy + airyRing + spike * 1.4);
+
+    // Resolved supergiant photosphere (Betelgeuse idx=2) at high telescope zoom
+    if (idx == 2 && r < 0.00095) {
+        float z = sqrt(max(0.0, 1.0 - (r / 0.00095) * (r / 0.00095)));
+        float3 localN = normalize(float3(dx / 0.00095, dy / 0.00095, z));
+        float gran = univFbm3(localN * 5.0 + float3(time * 0.03, 0.0, 0.0));
+        float3 photosphere = lerp(float3(0.85, 0.25, 0.08), float3(1.0, 0.78, 0.42), smoothstep(0.3, 0.75, gran));
+        float limbDark = pow(z, 0.45);
+        col = lerp(col, photosphere * limbDark * 3.8, smoothstep(0.00095, 0.00080, r));
+    }
+
+    // Resolved binary companions (Polaris B idx=0, Sirius B idx=1)
+    if (idx == 0 || idx == 1) {
+        float2 compOff = (idx == 0) ? float2(0.0018, 0.0012) : float2(-0.0016, 0.0011);
+        float cr = length(float2(dx, dy) - compOff);
+        float compGlow = exp(-cr * cr * 3500000.0) * 2.4;
+        float3 compCol = (idx == 0) ? float3(0.90, 0.92, 1.0) : float3(0.65, 0.85, 1.0);
+        col += compCol * compGlow;
+    }
+
+    return col;
 }
 
 // Ray-intersect a 3D procedural planet in angular sky space
@@ -249,9 +308,7 @@ public float3 rfeEvalUniverse(
         };
         [unroll]
         for (int i = 0; i < 5; ++i) {
-            float ang = acos(clamp(dot(eqDir, normalize(brightDirs[i])), -1.0, 1.0));
-            float glow = exp(-ang * ang * 380000.0) * 3.5 + exp(-ang * ang * 45000.0) * 0.45;
-            col += brightCols[i] * glow;
+            col += renderBrightOpticalStar(i, eqDir, normalize(brightDirs[i]), brightCols[i], time);
         }
         col *= starVisibility;
     }

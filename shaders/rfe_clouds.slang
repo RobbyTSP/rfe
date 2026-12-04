@@ -149,6 +149,7 @@ public float4 rfeRaymarchClouds(
 ) {
     float3 accumLight = float3(0.0);
     float transmittance = 1.0;
+    if (weatherMode > 50.0) return float4(0.0, 0.0, 0.0, 0.0);
 
     // Intersect bounding altitude slab [4500m .. 13000m]
     const float minAlt = 4500.0;
@@ -171,16 +172,17 @@ public float4 rfeRaymarchClouds(
     if (tEnd > tStart + 50.0) {
         const int kSteps = 32;
         float phase = rfeCloudPhase(dot(rayDir, sunDir));
-        const float ds = 680.0;
+        const float ds = 720.0;
 
         [loop]
         for (int i = 0; i < kSteps; ++i) {
             if (transmittance < 0.03) break;
 
-            float t = tStart + (float(i) + 0.5) * ds;
+            // Fixed distance shells from 0 so tStart changes never swim slices
+            float t = (float(i) + 0.5) * ds;
             if (t > tEnd) break;
-
             float3 p = camPos + rayDir * t;
+            if (p.y < minAlt || p.y > maxAlt) continue;
 
             float stormGlow = 0.0;
             float dens = rfeSampleCloudDensity(p, time, weatherMode, stormGlow);
