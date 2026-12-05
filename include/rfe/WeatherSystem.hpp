@@ -22,6 +22,7 @@ struct WeatherState {
     float windSpeedMs = 6.0f;
     float fogDensity = 0.0f;
     float overcast = 0.0f;
+    float freshSnow = 0.0f; // 0..1 accumulated fresh snow on ground
     float cloudMode = 0.0f; // Maps to rfe_clouds weatherMode
     float lightningFlash = 0.0f;
     float lightningSeed = 0.0f;
@@ -45,6 +46,7 @@ private:
     float wind_ = 6.0f;
     float fog_ = 0.0f;
     float overcast_ = 0.0f;
+    float freshSnow_ = 0.0f;
     float flash_ = 0.0f;
     float nextStrikeTimer_ = 4.0f;
     float strikeSeed_ = 1.0f;

@@ -47,12 +47,21 @@ WeatherState WeatherSystem::update(float dt, float totalTime, float altitudeM) {
         default: break;
     }
 
-    float blend = 1.0f - std::exp(-2.5f * dt);
+    // Realistic meteorological transition (~12-18s gradual buildup instead of instant snap)
+    float blend = 1.0f - std::exp(-0.22f * dt);
     rain_     += (tRain - rain_) * blend;
     snow_     += (tSnow - snow_) * blend;
     wind_     += (tWind - wind_) * blend;
     fog_      += (tFog - fog_) * blend;
     overcast_ += (tOvercast - overcast_) * blend;
+
+    // Fresh lying snow accumulation (builds up in snow/blizzard, melts slowly in rain/clear)
+    if (snow_ > 0.1f) {
+        freshSnow_ = std::min(1.0f, freshSnow_ + snow_ * 0.025f * dt);
+    } else {
+        float meltRate = (rain_ > 0.2f) ? 0.020f : 0.004f;
+        freshSnow_ = std::max(0.0f, freshSnow_ - meltRate * dt);
+    }
 
     bool thunder = false;
     if (targetType_ == WeatherType::Thunderstorm || targetType_ == WeatherType::Blizzard) {
@@ -77,6 +86,7 @@ WeatherState WeatherSystem::update(float dt, float totalTime, float altitudeM) {
     st.windSpeedMs = wind_;
     st.fogDensity = fog_;
     st.overcast = overcast_;
+    st.freshSnow = freshSnow_;
     st.cloudMode = cloudMode;
     st.lightningFlash = flash_;
     st.lightningSeed = strikeSeed_;
