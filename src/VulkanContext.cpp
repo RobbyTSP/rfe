@@ -82,9 +82,7 @@ bool VulkanContext::createInstance() {
     };
 
     uint32_t instVer = VK_API_VERSION_1_0;
-    if (vkEnumerateInstanceVersion) {
-        vkEnumerateInstanceVersion(&instVer);
-    }
+    vkEnumerateInstanceVersion(&instVer);
     uint32_t targetApi = (instVer >= VK_API_VERSION_1_4) ? VK_API_VERSION_1_4 : instVer;
 
     VkApplicationInfo app{};
@@ -675,6 +673,7 @@ bool VulkanContext::createTexture2D(uint32_t w, uint32_t h, const void* rgbaData
 }
 
 bool VulkanContext::createTexture2D_Mipmapped(uint32_t w, uint32_t h, const void* rgbaData, bool repeatWrap, Texture2D& outTex) const {
+    if (w == 0 || h == 0 || !rgbaData) return false;
     outTex.width = w;
     outTex.height = h;
     uint32_t mipLevels = 1;

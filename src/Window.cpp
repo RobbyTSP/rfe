@@ -191,6 +191,15 @@ void Window::pollEvents(WindowEvents& outEvents, const std::function<void(Key)>&
                 }
                 break;
 
+            case MapNotify:
+                if (mouseCaptured_) {
+                    XDefineCursor(display_, window_, hiddenCursor_);
+                    XGrabPointer(display_, window_, True,
+                                 ButtonPressMask | ButtonReleaseMask | PointerMotionMask,
+                                 GrabModeAsync, GrabModeAsync, window_, hiddenCursor_, CurrentTime);
+                }
+                break;
+
             case ConfigureNotify:
                 if (static_cast<uint32_t>(ev.xconfigure.width) != width_ ||
                     static_cast<uint32_t>(ev.xconfigure.height) != height_) {
