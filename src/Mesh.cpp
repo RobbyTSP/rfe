@@ -623,6 +623,69 @@ Mesh Mesh::createTentLantern(const VulkanContext& ctx) {
     return m;
 }
 
+Mesh Mesh::createSupplyCrate(const VulkanContext& ctx) {
+    std::vector<MeshVertex> verts;
+    std::vector<uint32_t> indices;
+
+    // Rugged Himalayan expedition cargo crate (0.88m x 0.52m x 0.58m) + reinforced lid & corner battens
+    addBox(verts, indices, {0.0f, 0.25f, 0.0f}, {0.42f, 0.23f, 0.27f});
+    addBox(verts, indices, {0.0f, 0.50f, 0.0f}, {0.45f, 0.035f, 0.30f}); // Overhanging lid
+    // Corner vertical wooden/polymer reinforcement battens
+    const float sx[2] = {-0.41f, 0.41f};
+    const float sz[2] = {-0.26f, 0.26f};
+    for (float x : sx) {
+        for (float z : sz) {
+            addBox(verts, indices, {x, 0.25f, z}, {0.032f, 0.245f, 0.032f});
+        }
+    }
+
+    Mesh m;
+    m.upload(ctx, verts, indices);
+    return m;
+}
+
+Mesh Mesh::createPrayerFlagLine(const VulkanContext& ctx, float span) {
+    std::vector<MeshVertex> verts;
+    std::vector<uint32_t> indices;
+
+    const float halfS = span * 0.5f;
+    const float poleH = 2.65f;
+    // Two end poles
+    addTubeSegment(verts, indices, {-halfS, -0.20f, 0.0f}, {-halfS, poleH, 0.0f}, 0.035f, 6);
+    addTubeSegment(verts, indices, { halfS, -0.20f, 0.0f}, { halfS, poleH, 0.0f}, 0.035f, 6);
+
+    // Catenary rope + 11 fluttering Himalayan prayer flags
+    constexpr int kSegs = 12;
+    auto ropePt = [&](float t) -> glm::vec3 {
+        float x = -halfS + t * span;
+        float sag = 4.0f * t * (1.0f - t) * 0.58f;
+        return {x, poleH - 0.12f - sag, 0.0f};
+    };
+    for (int i = 0; i < kSegs; ++i) {
+        float t0 = static_cast<float>(i) / kSegs;
+        float t1 = static_cast<float>(i + 1) / kSegs;
+        glm::vec3 p0 = ropePt(t0);
+        glm::vec3 p1 = ropePt(t1);
+        addTubeSegment(verts, indices, p0, p1, 0.008f, 4);
+
+        // Hang a double-sided prayer flag panel from each segment (skip outermost tiny margin)
+        if (i >= 1 && i <= kSegs - 2) {
+            float wave = ((i & 1) ? 0.10f : -0.09f);
+            glm::vec3 b0(p0.x + 0.05f, p0.y - 0.36f, wave);
+            glm::vec3 b1(p1.x - 0.05f, p1.y - 0.36f, -wave * 0.6f);
+            glm::vec3 tA(p0.x + 0.05f, p0.y, 0.0f);
+            glm::vec3 tB(p1.x - 0.05f, p1.y, 0.0f);
+            float uCol = static_cast<float>(i % 5) / 5.0f;
+            addQuad(verts, indices, b0, tA, tB, b1, {uCol, 0.0f}, {uCol, 1.0f}, {uCol + 0.18f, 1.0f}, {uCol + 0.18f, 0.0f}, false);
+            addQuad(verts, indices, b0, tA, tB, b1, {uCol, 0.0f}, {uCol, 1.0f}, {uCol + 0.18f, 1.0f}, {uCol + 0.18f, 0.0f}, true);
+        }
+    }
+
+    Mesh m;
+    m.upload(ctx, verts, indices);
+    return m;
+}
+
 Mesh Mesh::createFlagPole(const VulkanContext& ctx, float height) {
     std::vector<MeshVertex> verts;
     std::vector<uint32_t> indices;

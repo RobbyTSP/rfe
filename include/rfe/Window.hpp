@@ -16,7 +16,7 @@ namespace rfe {
 enum class Key : uint16_t {
     Unknown = 0,
     W, A, S, D,
-    E, Q, F, G, H, K, L, M, N, P, T, V, C, B,
+    E, Q, F, G, H, K, L, M, N, P, T, V, C, B, R,
     Space, LShift, Tab, Escape,
     LeftBracket, RightBracket,
     F3, F4, F5,
