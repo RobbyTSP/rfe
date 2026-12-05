@@ -4,6 +4,7 @@
 #include <AL/al.h>
 #include <AL/alc.h>
 #include <AL/alext.h>
+#include <AL/efx.h>
 
 #include <algorithm>
 #include <cmath>
@@ -11,6 +12,29 @@
 
 namespace rfe {
 namespace {
+
+// OpenAL EFX function pointers (loaded dynamically from OpenAL Soft)
+LPALGENEFFECTS pAlGenEffects = nullptr;
+LPALDELETEEFFECTS pAlDeleteEffects = nullptr;
+LPALEFFECTI pAlEffecti = nullptr;
+LPALEFFECTF pAlEffectf = nullptr;
+LPALGENAUXILIARYEFFECTSLOTS pAlGenAuxSlots = nullptr;
+LPALDELETEAUXILIARYEFFECTSLOTS pAlDeleteAuxSlots = nullptr;
+LPALAUXILIARYEFFECTSLOTI pAlAuxSloti = nullptr;
+LPALAUXILIARYEFFECTSLOTF pAlAuxSlotf = nullptr;
+
+bool loadEfxFunctions() {
+    pAlGenEffects     = reinterpret_cast<LPALGENEFFECTS>(alGetProcAddress("alGenEffects"));
+    pAlDeleteEffects  = reinterpret_cast<LPALDELETEEFFECTS>(alGetProcAddress("alDeleteEffects"));
+    pAlEffecti        = reinterpret_cast<LPALEFFECTI>(alGetProcAddress("alEffecti"));
+    pAlEffectf        = reinterpret_cast<LPALEFFECTF>(alGetProcAddress("alEffectf"));
+    pAlGenAuxSlots    = reinterpret_cast<LPALGENAUXILIARYEFFECTSLOTS>(alGetProcAddress("alGenAuxiliaryEffectSlots"));
+    pAlDeleteAuxSlots = reinterpret_cast<LPALDELETEAUXILIARYEFFECTSLOTS>(alGetProcAddress("alDeleteAuxiliaryEffectSlots"));
+    pAlAuxSloti       = reinterpret_cast<LPALAUXILIARYEFFECTSLOTI>(alGetProcAddress("alAuxiliaryEffectSloti"));
+    pAlAuxSlotf       = reinterpret_cast<LPALAUXILIARYEFFECTSLOTF>(alGetProcAddress("alAuxiliaryEffectSlotf"));
+    return pAlGenEffects && pAlDeleteEffects && pAlEffecti && pAlEffectf
+        && pAlGenAuxSlots && pAlDeleteAuxSlots && pAlAuxSloti && pAlAuxSlotf;
+}
 
 constexpr int kSampleRate = 44100;
 constexpr float kTwoPi = 6.28318530718f;
@@ -285,8 +309,47 @@ bool AudioEngine::init() {
     srcIceAxe_   = makeOneShotSrc(bufIceAxe_,   2.0f, 40.0f, 1.0f);
     srcThunder_  = makeOneShotSrc(bufThunder_, 180.0f, 4000.0f, 0.35f);
 
-    RFE_LOG("Audio", "OpenAL Soft 3D Spatial Audio initialized (HRTF=%s, 44.1kHz)",
-            hrtfActive_ ? "ENABLED" : "STEREO-3D");
+    // RFE 0.5.2: Initialize OpenAL EFX Mountain Reverb & Dynamic Valley Echo
+    efxActive_ = false;
+    if (alcIsExtensionPresent(dev, "ALC_EXT_EFX") && loadEfxFunctions()) {
+        ALuint eff = 0, slot = 0;
+        pAlGenEffects(1, &eff);
+        pAlGenAuxSlots(1, &slot);
+        if (eff && slot) {
+            pAlEffecti(eff, AL_EFFECT_TYPE, AL_EFFECT_EAXREVERB);
+            if (alGetError() == AL_NO_ERROR) {
+                pAlEffectf(eff, AL_EAXREVERB_DENSITY, 0.72f);
+                pAlEffectf(eff, AL_EAXREVERB_DIFFUSION, 0.85f);
+                pAlEffectf(eff, AL_EAXREVERB_GAIN, 0.42f);
+                pAlEffectf(eff, AL_EAXREVERB_GAINHF, 0.65f);
+                pAlEffectf(eff, AL_EAXREVERB_DECAY_TIME, 2.4f);
+                pAlEffectf(eff, AL_EAXREVERB_DECAY_HFRATIO, 0.56f);
+                pAlEffectf(eff, AL_EAXREVERB_REFLECTIONS_GAIN, 0.35f);
+                pAlEffectf(eff, AL_EAXREVERB_REFLECTIONS_DELAY, 0.032f);
+                pAlEffectf(eff, AL_EAXREVERB_LATE_REVERB_GAIN, 0.55f);
+                pAlEffectf(eff, AL_EAXREVERB_LATE_REVERB_DELAY, 0.068f);
+                pAlEffectf(eff, AL_EAXREVERB_AIR_ABSORPTION_GAINHF, 0.96f);
+                pAlAuxSloti(slot, AL_EFFECTSLOT_EFFECT, static_cast<ALint>(eff));
+                pAlAuxSlotf(slot, AL_EFFECTSLOT_GAIN, 0.65f);
+
+                reverbEffect_ = static_cast<uint32_t>(eff);
+                reverbSlot_ = static_cast<uint32_t>(slot);
+                efxActive_ = true;
+
+                // Route 3D world sources into the Himalayan mountain reverb slot (heartbeat stays dry!)
+                ALuint worldSrcs[] = {srcWind3D_, srcHowl3D_, srcFootstep_, srcIceAxe_, srcThunder_};
+                for (ALuint s : worldSrcs) {
+                    if (s) alSource3i(s, AL_AUXILIARY_SEND_FILTER, static_cast<ALint>(reverbSlot_), 0, AL_FILTER_NULL);
+                }
+            } else {
+                pAlDeleteEffects(1, &eff);
+                pAlDeleteAuxSlots(1, &slot);
+            }
+        }
+    }
+
+    RFE_LOG("Audio", "OpenAL Soft 3D Spatial Audio initialized (HRTF=%s, EFX=%s, 44.1kHz)",
+            hrtfActive_ ? "ENABLED" : "STEREO-3D", efxActive_ ? "MOUNTAIN-REVERB" : "OFF");
     return true;
 }
 
@@ -298,10 +361,26 @@ void AudioEngine::shutdown() {
     for (ALuint s : srcs) {
         if (s) {
             alSourceStop(s);
+            if (efxActive_) {
+                alSource3i(s, AL_AUXILIARY_SEND_FILTER, AL_EFFECTSLOT_NULL, 0, AL_FILTER_NULL);
+            }
             alDeleteSources(1, &s);
         }
     }
     srcWind3D_ = srcHowl3D_ = srcRain3D_ = srcHeartbeat_ = srcFootstep_ = srcIceAxe_ = srcThunder_ = 0;
+
+    if (efxActive_) {
+        ALuint slot = static_cast<ALuint>(reverbSlot_);
+        ALuint eff = static_cast<ALuint>(reverbEffect_);
+        if (slot) {
+            pAlAuxSloti(slot, AL_EFFECTSLOT_EFFECT, AL_EFFECT_NULL);
+            pAlDeleteAuxSlots(1, &slot);
+        }
+        if (eff) pAlDeleteEffects(1, &eff);
+        reverbSlot_ = 0;
+        reverbEffect_ = 0;
+        efxActive_ = false;
+    }
 
     ALuint bufs[] = {bufWindLow_, bufWindHowl_, bufRain_, bufTentFlap_, bufHeartbeat_, bufFootstep_, bufIceAxe_, bufThunder_};
     for (ALuint b : bufs) {
@@ -346,8 +425,32 @@ void AudioEngine::registerCampEmitter(const glm::vec3& worldPos) {
     alSourcef(s, AL_ROLLOFF_FACTOR, 1.35f);
     alSourcef(s, AL_GAIN, 0.35f);
     alSourcef(s, AL_PITCH, 0.92f + nextRandF() * 0.16f);
+    if (efxActive_ && reverbSlot_) {
+        alSource3i(s, AL_AUXILIARY_SEND_FILTER, static_cast<ALint>(reverbSlot_), 0, AL_FILTER_NULL);
+    }
     alSourcePlay(s);
     campSources_.push_back(static_cast<uint32_t>(s));
+}
+
+void AudioEngine::setEnvironmentReverb(float valleyEnclosure) {
+    if (!initialized_ || !efxActive_ || !reverbEffect_ || !reverbSlot_) return;
+    float target = std::clamp(valleyEnclosure, 0.0f, 1.0f);
+    valleyEnclosure_ += (target - valleyEnclosure_) * 0.12f;
+
+    // Open ridge/summit (0.0): short crisp air decay (1.1s); Deep glacial valley (1.0): huge canyon echo (4.8s!)
+    float decayTime   = 1.10f + valleyEnclosure_ * 3.70f;
+    float lateGain    = 0.22f + valleyEnclosure_ * 0.85f;
+    float lateDelay   = 0.032f + valleyEnclosure_ * 0.062f;
+    float reflGain    = 0.15f + valleyEnclosure_ * 0.55f;
+    float slotGain    = 0.32f + valleyEnclosure_ * 0.58f;
+
+    ALuint eff = static_cast<ALuint>(reverbEffect_);
+    pAlEffectf(eff, AL_EAXREVERB_DECAY_TIME, decayTime);
+    pAlEffectf(eff, AL_EAXREVERB_LATE_REVERB_GAIN, lateGain);
+    pAlEffectf(eff, AL_EAXREVERB_LATE_REVERB_DELAY, lateDelay);
+    pAlEffectf(eff, AL_EAXREVERB_REFLECTIONS_GAIN, reflGain);
+    pAlAuxSloti(static_cast<ALuint>(reverbSlot_), AL_EFFECTSLOT_EFFECT, static_cast<ALint>(eff));
+    pAlAuxSlotf(static_cast<ALuint>(reverbSlot_), AL_EFFECTSLOT_GAIN, slotGain);
 }
 
 void AudioEngine::clearCampEmitters() {

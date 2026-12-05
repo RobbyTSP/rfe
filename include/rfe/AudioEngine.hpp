@@ -29,6 +29,9 @@ public:
     void setState(float altitudeM, float speedMs, float oxygenPct, bool wingsuit,
                   float rainIntensity = 0.0f, float stormWindMs = 6.0f);
 
+    // RFE 0.5.2: Dynamic OpenAL EFX mountain reverb (0.0 = open ridge/summit, 1.0 = deep enclosed glacial valley)
+    void setEnvironmentReverb(float valleyEnclosure);
+
     // 3D positional one-shot sound triggers
     void triggerFootstepAt(const glm::vec3& worldPos);
     void triggerIceAxeAt(const glm::vec3& worldPos);
@@ -41,12 +44,18 @@ public:
 
     bool isInitialized() const { return initialized_; }
     bool isHrtfActive() const { return hrtfActive_; }
+    bool isEfxActive() const { return efxActive_; }
+    float valleyEnclosure() const { return valleyEnclosure_; }
 
 private:
     void* device_ = nullptr;   // ALCdevice*
     void* context_ = nullptr;  // ALCcontext*
     bool initialized_ = false;
     bool hrtfActive_ = false;
+    bool efxActive_ = false;
+    float valleyEnclosure_ = 0.35f;
+    uint32_t reverbEffect_ = 0;
+    uint32_t reverbSlot_ = 0;
 
     glm::vec3 listenerPos_{0.0f};
     glm::vec3 listenerVel_{0.0f};
