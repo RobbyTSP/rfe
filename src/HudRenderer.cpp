@@ -1,6 +1,10 @@
 #include "rfe/HudRenderer.hpp"
-#include <SDL2/SDL_ttf.h>
+#define STB_TRUETYPE_IMPLEMENTATION
+#include <stb/stb_truetype.h>
 #include <glm/gtc/matrix_transform.hpp>
+#include <algorithm>
+#include <cmath>
+#include <fstream>
 #include <vector>
 #include <iostream>
 #include <cstring>
@@ -19,67 +23,92 @@ const char* kFontCandidates[] = {
     "/usr/share/fonts/urw-fonts/NimbusSans-Bold.ttf",
     "/usr/share/fonts/urw-fonts/C059-Bold.ttf",
     "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
-    "/usr/share/fonts/TTF/DejaVuSansMono-Bold.ttf"
+    "/usr/share/fonts/TTF/DejaVuSansMono-Bold.ttf",
+    "/usr/share/fonts/liberation/LiberationMono-Bold.ttf"
 };
 } // namespace
 
 bool HudRenderer::init(const VulkanContext& ctx, const Texture2D& minimapTex, const std::string& shaderDir) {
-    if (TTF_Init() < 0) return false;
-    TTF_Font* font = nullptr;
+    std::vector<uint8_t> ttfData;
     for (const char* path : kFontCandidates) {
-        font = TTF_OpenFont(path, 20);
-        if (font) break;
+        std::ifstream f(path, std::ios::binary | std::ios::ate);
+        if (!f) continue;
+        auto sz = f.tellg();
+        if (sz <= 0) continue;
+        ttfData.resize(static_cast<size_t>(sz));
+        f.seekg(0);
+        f.read(reinterpret_cast<char*>(ttfData.data()), sz);
+        if (f.good()) break;
+        ttfData.clear();
     }
-    if (!font) {
+    if (ttfData.empty()) {
         std::cerr << "[RFE HUD] No TrueType font found\n";
         return false;
     }
 
-    // Bake ASCII 32..126 into a 512x512 RGBA atlas
+    stbtt_fontinfo font{};
+    if (!stbtt_InitFont(&font, ttfData.data(), stbtt_GetFontOffsetForIndex(ttfData.data(), 0))) {
+        std::cerr << "[RFE HUD] stbtt_InitFont failed\n";
+        return false;
+    }
+
+    // Bake ASCII 32..126 into a 512x512 RGBA atlas using stb_truetype (zero SDL2_ttf)
     constexpr int kAtlasW = 512;
     constexpr int kAtlasH = 512;
+    constexpr float kPixelHeight = 20.0f;
+    float scale = stbtt_ScaleForPixelHeight(&font, kPixelHeight);
+    int ascent = 0, descent = 0, lineGap = 0;
+    stbtt_GetFontVMetrics(&font, &ascent, &descent, &lineGap);
+    int baseline = static_cast<int>(std::round(ascent * scale));
+    int cellH = std::max(1, static_cast<int>(std::ceil((ascent - descent) * scale)));
+    lineHeight_ = static_cast<float>(cellH);
+
     std::vector<uint8_t> atlas(kAtlasW * kAtlasH * 4, 0);
-    int penX = 2, penY = 2, rowH = 0;
-    lineHeight_ = static_cast<float>(TTF_FontHeight(font));
+    int penX = 2, penY = 2;
 
-    SDL_Color white{255, 255, 255, 255};
     for (int ch = 32; ch < 127; ++ch) {
-        SDL_Surface* surf = TTF_RenderGlyph_Blended(font, static_cast<Uint16>(ch), white);
-        if (!surf) continue;
-        SDL_Surface* rgba = SDL_ConvertSurfaceFormat(surf, SDL_PIXELFORMAT_RGBA32, 0);
-        SDL_FreeSurface(surf);
-        if (!rgba) continue;
+        int advWidth = 0, lsb = 0;
+        stbtt_GetCodepointHMetrics(&font, ch, &advWidth, &lsb);
+        int advPx = std::max(1, static_cast<int>(std::round(advWidth * scale)));
 
-        if (penX + rgba->w + 2 >= kAtlasW) {
+        int bw = 0, bh = 0, xoff = 0, yoff = 0;
+        unsigned char* bmp = stbtt_GetCodepointBitmap(&font, scale, scale, ch, &bw, &bh, &xoff, &yoff);
+        int cellW = std::max(advPx, std::max(1, xoff + bw));
+
+        if (penX + cellW + 2 >= kAtlasW) {
             penX = 2;
-            penY += rowH + 2;
-            rowH = 0;
-        }
-        for (int y = 0; y < rgba->h; ++y) {
-            if (penY + y >= kAtlasH) break;
-            const uint8_t* src = static_cast<const uint8_t*>(rgba->pixels) + y * rgba->pitch;
-            uint8_t* dst = atlas.data() + ((penY + y) * kAtlasW + penX) * 4;
-            std::memcpy(dst, src, static_cast<size_t>(rgba->w) * 4);
+            penY += cellH + 2;
         }
 
-        int adv = 0;
-        TTF_GlyphMetrics(font, static_cast<Uint16>(ch), nullptr, nullptr, nullptr, nullptr, &adv);
+        if (bmp) {
+            for (int y = 0; y < bh; ++y) {
+                int dstY = penY + baseline + yoff + y;
+                if (dstY < penY || dstY >= penY + cellH || dstY >= kAtlasH) continue;
+                for (int x = 0; x < bw; ++x) {
+                    int dstX = penX + std::max(0, xoff) + x;
+                    if (dstX < penX || dstX >= kAtlasW) continue;
+                    uint8_t a = bmp[y * bw + x];
+                    size_t idx = (static_cast<size_t>(dstY) * kAtlasW + static_cast<size_t>(dstX)) * 4;
+                    atlas[idx + 0] = 255;
+                    atlas[idx + 1] = 255;
+                    atlas[idx + 2] = 255;
+                    atlas[idx + 3] = a;
+                }
+            }
+            stbtt_FreeBitmap(bmp, nullptr);
+        }
 
         GlyphInfo& g = glyphs_[ch - 32];
         g.u0 = static_cast<float>(penX) / kAtlasW;
         g.v0 = static_cast<float>(penY) / kAtlasH;
-        g.u1 = static_cast<float>(penX + rgba->w) / kAtlasW;
-        g.v1 = static_cast<float>(penY + rgba->h) / kAtlasH;
-        g.w = static_cast<float>(rgba->w);
-        g.h = static_cast<float>(rgba->h);
-        g.advance = static_cast<float>(adv);
+        g.u1 = static_cast<float>(penX + cellW) / kAtlasW;
+        g.v1 = static_cast<float>(penY + cellH) / kAtlasH;
+        g.w = static_cast<float>(cellW);
+        g.h = static_cast<float>(cellH);
+        g.advance = static_cast<float>(advPx);
 
-        penX += rgba->w + 2;
-        rowH = std::max(rowH, rgba->h);
-        SDL_FreeSurface(rgba);
+        penX += cellW + 2;
     }
-    TTF_CloseFont(font);
-    TTF_Quit();
 
     ctx.createTexture2D(kAtlasW, kAtlasH, atlas.data(), fontAtlas_);
 

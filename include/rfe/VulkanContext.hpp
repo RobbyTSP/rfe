@@ -1,6 +1,6 @@
 #pragma once
 #include <vulkan/vulkan.h>
-#include <SDL2/SDL.h>
+#include "rfe/Window.hpp"
 #include <vector>
 #include <string>
 #include <cstdint>
@@ -32,7 +32,7 @@ public:
     VulkanContext(const VulkanContext&) = delete;
     VulkanContext& operator=(const VulkanContext&) = delete;
 
-    bool init(SDL_Window* window);
+    bool init(Window& window);
     void shutdown();
 
     void handleResize();
@@ -66,7 +66,7 @@ public:
     uint32_t currentFrame() const { return currentFrame_; }
 
 private:
-    SDL_Window* window_ = nullptr;
+    Window* window_ = nullptr;
     VkInstance instance_ = VK_NULL_HANDLE;
     VkSurfaceKHR surface_ = VK_NULL_HANDLE;
     VkPhysicalDevice physDevice_ = VK_NULL_HANDLE;

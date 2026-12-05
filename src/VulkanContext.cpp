@@ -1,6 +1,8 @@
+#define VK_USE_PLATFORM_XLIB_KHR
 #include "rfe/VulkanContext.hpp"
 #include "rfe/Logger.hpp"
-#include <SDL2/SDL_vulkan.h>
+#include <X11/Xlib.h>
+#include <vulkan/vulkan_xlib.h>
 #include <fstream>
 #include <iostream>
 #include <algorithm>
@@ -13,11 +15,16 @@ VulkanContext::~VulkanContext() {
     shutdown();
 }
 
-bool VulkanContext::init(SDL_Window* window) {
-    window_ = window;
+bool VulkanContext::init(Window& window) {
+    window_ = &window;
     if (!createInstance()) return false;
-    if (!SDL_Vulkan_CreateSurface(window_, instance_, &surface_)) {
-        std::cerr << "[RFE] SDL_Vulkan_CreateSurface failed: " << SDL_GetError() << "\n";
+
+    VkXlibSurfaceCreateInfoKHR sci{};
+    sci.sType = VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR;
+    sci.dpy = window_->x11Display();
+    sci.window = window_->x11Window();
+    if (vkCreateXlibSurfaceKHR(instance_, &sci, nullptr, &surface_) != VK_SUCCESS) {
+        std::cerr << "[RFE] vkCreateXlibSurfaceKHR failed\n";
         return false;
     }
     if (!pickPhysicalDevice()) return false;
@@ -69,13 +76,10 @@ void VulkanContext::handleResize() {
 }
 
 bool VulkanContext::createInstance() {
-    unsigned int extCount = 0;
-    if (!SDL_Vulkan_GetInstanceExtensions(window_, &extCount, nullptr)) {
-        std::cerr << "[RFE] SDL_Vulkan_GetInstanceExtensions failed: " << SDL_GetError() << "\n";
-        return false;
-    }
-    std::vector<const char*> exts(extCount);
-    SDL_Vulkan_GetInstanceExtensions(window_, &extCount, exts.data());
+    std::vector<const char*> exts = {
+        VK_KHR_SURFACE_EXTENSION_NAME,
+        VK_KHR_XLIB_SURFACE_EXTENSION_NAME
+    };
 
     uint32_t instVer = VK_API_VERSION_1_0;
     if (vkEnumerateInstanceVersion) {
@@ -214,10 +218,10 @@ bool VulkanContext::createSwapchain() {
     if (caps.currentExtent.width != UINT32_MAX) {
         swapExtent_ = caps.currentExtent;
     } else {
-        int w = 1440, h = 900;
-        SDL_Vulkan_GetDrawableSize(window_, &w, &h);
-        swapExtent_.width = std::clamp(static_cast<uint32_t>(w), caps.minImageExtent.width, caps.maxImageExtent.width);
-        swapExtent_.height = std::clamp(static_cast<uint32_t>(h), caps.minImageExtent.height, caps.maxImageExtent.height);
+        uint32_t w = window_ ? window_->width() : 1440;
+        uint32_t h = window_ ? window_->height() : 900;
+        swapExtent_.width = std::clamp(w, caps.minImageExtent.width, caps.maxImageExtent.width);
+        swapExtent_.height = std::clamp(h, caps.minImageExtent.height, caps.maxImageExtent.height);
     }
 
     uint32_t imgCount = caps.minImageCount + 1;
@@ -451,11 +455,8 @@ void VulkanContext::cleanupSwapchain() {
 }
 
 void VulkanContext::recreateSwapchain() {
-    int w = 0, h = 0;
-    SDL_Vulkan_GetDrawableSize(window_, &w, &h);
-    while (w == 0 || h == 0) {
-        SDL_WaitEvent(nullptr);
-        SDL_Vulkan_GetDrawableSize(window_, &w, &h);
+    while (window_ && (window_->width() == 0 || window_->height() == 0)) {
+        window_->waitEvent();
     }
     vkDeviceWaitIdle(device_);
     cleanupSwapchain();

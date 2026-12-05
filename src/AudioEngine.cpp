@@ -1,7 +1,9 @@
 #include "rfe/AudioEngine.hpp"
-#include <SDL2/SDL.h>
+#include "rfe/Logger.hpp"
+#include <alsa/asoundlib.h>
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 namespace rfe {
 namespace {
@@ -12,25 +14,39 @@ constexpr float kTwoPi = 6.28318530718f;
 AudioEngine::~AudioEngine() { shutdown(); }
 
 bool AudioEngine::init() {
-    if (SDL_InitSubSystem(SDL_INIT_AUDIO) < 0) return false;
-    SDL_AudioSpec want{};
-    want.freq = static_cast<int>(kSampleRate);
-    want.format = AUDIO_F32SYS;
-    want.channels = 2;
-    want.samples = 512;
-    want.callback = &AudioEngine::audioCallback;
-    want.userdata = this;
-
-    deviceId_ = SDL_OpenAudioDevice(nullptr, 0, &want, nullptr, 0);
-    if (deviceId_ == 0) return false;
-    SDL_PauseAudioDevice(deviceId_, 0);
+    snd_pcm_t* pcm = nullptr;
+    if (snd_pcm_open(&pcm, "default", SND_PCM_STREAM_PLAYBACK, 0) < 0) {
+        RFE_LOG("Audio", "ALSA default device unavailable (running silent)");
+        return false;
+    }
+    if (snd_pcm_set_params(pcm,
+                           SND_PCM_FORMAT_FLOAT_LE,
+                           SND_PCM_ACCESS_RW_INTERLEAVED,
+                           2,
+                           static_cast<unsigned int>(kSampleRate),
+                           1,
+                           25000) < 0) {
+        snd_pcm_close(pcm);
+        RFE_LOG("Audio", "ALSA set_params failed (running silent)");
+        return false;
+    }
+    pcmHandle_ = pcm;
+    running_.store(true, std::memory_order_release);
+    audioThread_ = std::thread(&AudioEngine::audioLoop, this);
+    RFE_LOG("Audio", "Native ALSA 44.1 kHz stereo procedural audio initialized");
     return true;
 }
 
 void AudioEngine::shutdown() {
-    if (deviceId_ != 0) {
-        SDL_CloseAudioDevice(deviceId_);
-        deviceId_ = 0;
+    running_.store(false, std::memory_order_release);
+    if (audioThread_.joinable()) {
+        audioThread_.join();
+    }
+    if (pcmHandle_) {
+        auto* pcm = static_cast<snd_pcm_t*>(pcmHandle_);
+        snd_pcm_drop(pcm);
+        snd_pcm_close(pcm);
+        pcmHandle_ = nullptr;
     }
 }
 
@@ -48,9 +64,17 @@ void AudioEngine::triggerFootstep() { footstepEnv_.store(1.0f, std::memory_order
 void AudioEngine::triggerIceAxe() { iceAxeEnv_.store(1.0f, std::memory_order_relaxed); }
 void AudioEngine::triggerThunder() { thunderEnv_.store(1.0f, std::memory_order_relaxed); }
 
-void AudioEngine::audioCallback(void* userdata, uint8_t* stream, int len) {
-    auto* self = static_cast<AudioEngine*>(userdata);
-    self->generate(reinterpret_cast<float*>(stream), len / (2 * static_cast<int>(sizeof(float))));
+void AudioEngine::audioLoop() {
+    auto* pcm = static_cast<snd_pcm_t*>(pcmHandle_);
+    constexpr int kPeriodFrames = 512;
+    std::vector<float> buf(kPeriodFrames * 2, 0.0f);
+    while (running_.load(std::memory_order_acquire)) {
+        generate(buf.data(), kPeriodFrames);
+        snd_pcm_sframes_t written = snd_pcm_writei(pcm, buf.data(), kPeriodFrames);
+        if (written < 0) {
+            snd_pcm_recover(pcm, static_cast<int>(written), 1);
+        }
+    }
 }
 
 void AudioEngine::generate(float* out, int frames) {

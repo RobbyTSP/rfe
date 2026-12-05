@@ -1,8 +1,13 @@
-# RFE — Rocolly Foxy Engine (Beta 0.4)
+# RFE — Rocolly Foxy Engine (Beta 0.4.5)
 
-A lightweight, native **C++20 / Vulkan 1.4 / Slang (`slangc`) / SDL2** 3D game engine (`f64` precision) designed for massive 1:1 scale open-world terrain, raymarched weather & storms, 3D Perlin-Worley volumetric clouds, astronomically accurate J2000 universe, Ray-Cone Tracing, procedural 3D meshes, procedural audio, and high-performance rendering.
+A lightweight, **100% native X11 (zero SDL2) / C++20 / Vulkan 1.4 / Slang (`slangc`)** 3D game engine (`f64` precision) designed for massive 1:1 scale open-world terrain, 4K mipmapped PBR materials, raymarched weather & storms, 3D Perlin-Worley volumetric clouds, astronomically accurate J2000 universe, Ray-Cone Tracing, procedural 3D meshes, native ALSA audio, and high-performance rendering.
 
-## Features (Beta 0.4)
+## Features (Beta 0.4.5)
+
+- **Native X11 + XInput2 Windowing (`rfe::Window`)**:
+  - Direct Xlib windowing + `VK_KHR_xlib_surface` + **XInput2 raw hardware mouse deltas (`XI_RawMotion`)** with zero SDL2 overhead.
+- **4K Seamless PBR Materials (`rfe::MaterialTextures`)**:
+  - Multi-threaded 4096×4096 seamless snow & rock PBR maps with GPU `vkCmdBlitImage` mipmaps and 16× anisotropic filtering.
 
 - **Raymarched Volumetric Weather (`rfe::WeatherSystem` + `shaders/rfe_weather.slang`)**:
   - 7 dynamic weather states: **Clear, Rain, Rain+Snow (Sleet), Snowfall, Snowstorm, Blizzard, Thunderstorm**.
@@ -28,14 +33,14 @@ A lightweight, native **C++20 / Vulkan 1.4 / Slang (`slangc`) / SDL2** 3D game e
   - `rfeRaymarchSky`: Rayleigh + Mie solar disc & sky scattering.
 - **Procedural 3D Meshes (`rfe::Mesh`)**: Indexed device-local meshes with `pos/normal/uv` (`createGeodesicDomeTent`, `createFlagPole`, `createRockBoulder`).
 - **1:1 Bicubic Terrarium DEM Terrain (`rfe::Terrain`)**: Decodes Mapzen Terrarium PNGs with Catmull-Rom bicubic interpolation into 64 frustum-culled Vulkan chunks, exports a GPU `R16_UNORM` heightmap for ray-cone tracing, and builds a 512×512 hypsometric contour minimap.
-- **Zero-Stall HUD (`rfe::HudRenderer`)**: Pre-baked `SDL2_ttf` ASCII glyph atlas rendered via push constants.
-- **Procedural Audio (`rfe::AudioEngine`)**: Lock-free 44.1 kHz stereo SDL2 synthesizer.
+- **Zero-Stall HUD (`rfe::HudRenderer`)**: Pre-baked `stb_truetype` ASCII glyph atlas rendered via push constants.
+- **Procedural Audio (`rfe::AudioEngine`)**: Lock-free 44.1 kHz stereo native Linux ALSA synthesizer.
 
 ## Prerequisites
 
 - C++20 compiler (`g++` or `clang++`) & CMake ≥ 3.20
 - Vulkan SDK (`libvulkan-dev`) & `slangc`
-- `SDL2`, `SDL2_ttf`, `glm`, `stb`
+- `libX11`, `libXi` (XInput2), `alsa` (`libasound2-dev`), `glm`, `stb`
 
 ## Build Standalone
 

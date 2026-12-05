@@ -1,6 +1,7 @@
 #pragma once
 #include <atomic>
 #include <cstdint>
+#include <thread>
 
 namespace rfe {
 
@@ -19,7 +20,9 @@ public:
     void triggerThunder();
 
 private:
-    uint32_t deviceId_ = 0;
+    void* pcmHandle_ = nullptr;
+    std::atomic<bool> running_{false};
+    std::thread audioThread_;
     std::atomic<float> altitude_{5364.0f};
     std::atomic<float> speed_{0.0f};
     std::atomic<float> oxygen_{100.0f};
@@ -40,7 +43,7 @@ private:
     float heartPhase_ = 0.0f;
     float axePhase_ = 0.0f;
 
-    static void audioCallback(void* userdata, uint8_t* stream, int len);
+    void audioLoop();
     void generate(float* out, int frames);
 };
 
