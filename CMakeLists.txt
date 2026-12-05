@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(RocollyFoxyEngine VERSION 0.4.9 LANGUAGES CXX)
+project(RocollyFoxyEngine VERSION 0.5.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -8,7 +8,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(X11 REQUIRED x11)
 pkg_check_modules(XI REQUIRED xi)
-pkg_check_modules(ALSA REQUIRED alsa)
+pkg_check_modules(OPENAL REQUIRED openal)
 pkg_check_modules(VULKAN REQUIRED vulkan)
 pkg_check_modules(GLM REQUIRED glm)
 pkg_check_modules(STB REQUIRED stb)
@@ -57,7 +57,7 @@ target_include_directories(rfe_engine PUBLIC
     $<INSTALL_INTERFACE:include>
     ${X11_INCLUDE_DIRS}
     ${XI_INCLUDE_DIRS}
-    ${ALSA_INCLUDE_DIRS}
+    ${OPENAL_INCLUDE_DIRS}
     ${VULKAN_INCLUDE_DIRS}
     ${GLM_INCLUDE_DIRS}
     ${STB_INCLUDE_DIRS}
@@ -67,14 +67,14 @@ target_compile_definitions(rfe_engine PUBLIC
     GLM_FORCE_RADIANS
     GLM_FORCE_DEPTH_ZERO_TO_ONE
     RFE_VERSION_MAJOR=0
-    RFE_VERSION_MINOR=4
-    RFE_VERSION_PATCH=9
+    RFE_VERSION_MINOR=5
+    RFE_VERSION_PATCH=0
 )
 
 target_link_libraries(rfe_engine PUBLIC
     ${X11_LIBRARIES}
     ${XI_LIBRARIES}
-    ${ALSA_LIBRARIES}
+    ${OPENAL_LIBRARIES}
     ${VULKAN_LIBRARIES}
     pthread
     dl

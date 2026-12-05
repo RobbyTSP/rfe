@@ -1,169 +1,441 @@
 #include "rfe/AudioEngine.hpp"
 #include "rfe/Logger.hpp"
-#include <alsa/asoundlib.h>
+
+#include <AL/al.h>
+#include <AL/alc.h>
+#include <AL/alext.h>
+
 #include <algorithm>
 #include <cmath>
 #include <vector>
 
 namespace rfe {
 namespace {
-constexpr float kSampleRate = 44100.0f;
+
+constexpr int kSampleRate = 44100;
 constexpr float kTwoPi = 6.28318530718f;
+
+inline int16_t floatToPcm16(float x) {
+    float c = std::clamp(x, -1.0f, 1.0f);
+    return static_cast<int16_t>(c * 32767.0f);
 }
+
+inline float xorshiftNoise(uint32_t& state) {
+    state ^= state << 13;
+    state ^= state >> 17;
+    state ^= state << 5;
+    return (static_cast<float>(state & 0xFFFFu) / 32767.5f) - 1.0f;
+}
+
+// Smooth crossfade loop boundary so looping buffers never click
+void crossfadeLoop(std::vector<float>& buf, int fadeSamples) {
+    int n = static_cast<int>(buf.size());
+    if (fadeSamples <= 0 || fadeSamples * 2 >= n) return;
+    for (int i = 0; i < fadeSamples; ++i) {
+        float t = static_cast<float>(i) / static_cast<float>(fadeSamples);
+        buf[i] = buf[i] * t + buf[n - fadeSamples + i] * (1.0f - t);
+    }
+    buf.resize(static_cast<size_t>(n - fadeSamples));
+}
+
+std::vector<int16_t> toPcm16(const std::vector<float>& fbuf) {
+    std::vector<int16_t> out(fbuf.size());
+    for (size_t i = 0; i < fbuf.size(); ++i) out[i] = floatToPcm16(fbuf[i]);
+    return out;
+}
+
+std::vector<int16_t> synthWindLow(uint32_t seed) {
+    constexpr int kFade = 4410;
+    const int n = kSampleRate * 6 + kFade;
+    std::vector<float> buf(n, 0.0f);
+    float lp1 = 0.0f, lp2 = 0.0f;
+    for (int i = 0; i < n; ++i) {
+        float t = static_cast<float>(i) / static_cast<float>(kSampleRate);
+        float nz = xorshiftNoise(seed);
+        float gust = 0.65f + 0.25f * std::sin(kTwoPi * t / 6.0f) + 0.14f * std::sin(kTwoPi * 2.0f * t / 6.0f + 1.1f);
+        lp1 += 0.035f * (nz - lp1);
+        lp2 += 0.012f * (lp1 - lp2);
+        buf[i] = (lp1 * 0.55f + lp2 * 1.45f) * gust * 0.95f;
+    }
+    crossfadeLoop(buf, kFade);
+    return toPcm16(buf);
+}
+
+std::vector<int16_t> synthWindHowl(uint32_t seed) {
+    constexpr int kFade = 4410;
+    const int n = kSampleRate * 6 + kFade;
+    std::vector<float> buf(n, 0.0f);
+    float bp1 = 0.0f, bp2 = 0.0f;
+    float bp3 = 0.0f, bp4 = 0.0f;
+    for (int i = 0; i < n; ++i) {
+        float t = static_cast<float>(i) / static_cast<float>(kSampleRate);
+        float nz = xorshiftNoise(seed);
+        float mod = 0.5f + 0.5f * std::sin(kTwoPi * t / 6.0f + 0.7f);
+        float f1 = 0.055f + 0.032f * mod;
+        bp1 += f1 * (nz * 0.35f - bp2 - 0.14f * bp1);
+        bp2 += f1 * bp1;
+        float f2 = 0.11f + 0.04f * std::sin(kTwoPi * 2.0f * t / 6.0f);
+        bp3 += f2 * (nz * 0.22f - bp4 - 0.16f * bp3);
+        bp4 += f2 * bp3;
+        buf[i] = (bp1 * 0.85f + bp3 * 0.45f) * (0.65f + 0.35f * mod);
+    }
+    crossfadeLoop(buf, kFade);
+    return toPcm16(buf);
+}
+
+std::vector<int16_t> synthRain(uint32_t seed) {
+    constexpr int kFade = 3000;
+    const int n = kSampleRate * 4 + kFade;
+    std::vector<float> buf(n, 0.0f);
+    float lp = 0.0f;
+    for (int i = 0; i < n; ++i) {
+        float nz = xorshiftNoise(seed);
+        lp += 0.28f * (nz - lp);
+        float hp = nz - lp;
+        float drop = ((seed & 0x1FFu) == 0u) ? 0.55f : 0.0f;
+        buf[i] = (hp * 0.38f + lp * 0.12f + drop) * 0.85f;
+    }
+    crossfadeLoop(buf, kFade);
+    return toPcm16(buf);
+}
+
+std::vector<int16_t> synthTentFlap(uint32_t seed) {
+    constexpr int kFade = 3000;
+    const int n = kSampleRate * 3 + kFade;
+    std::vector<float> buf(n, 0.0f);
+    float lp = 0.0f;
+    for (int i = 0; i < n; ++i) {
+        float t = static_cast<float>(i) / static_cast<float>(kSampleRate);
+        float nz = xorshiftNoise(seed);
+        // Periodic nylon fabric ripples + sharp wind snaps
+        float flutter = 0.5f + 0.5f * std::sin(kTwoPi * 5.0f * t + std::sin(kTwoPi * t) * 1.6f);
+        float snap = std::pow(std::max(0.0f, std::sin(kTwoPi * 3.0f * t + 0.4f)), 10.0f);
+        lp += 0.09f * (nz - lp);
+        float fabric = lp * (0.45f + 0.75f * flutter) + (nz - lp) * snap * 0.65f;
+        buf[i] = fabric * 0.90f;
+    }
+    crossfadeLoop(buf, kFade);
+    return toPcm16(buf);
+}
+
+std::vector<int16_t> synthHeartbeat() {
+    const int n = static_cast<int>(kSampleRate * 1.0f);
+    std::vector<float> buf(n, 0.0f);
+    for (int i = 0; i < n; ++i) {
+        float p = static_cast<float>(i) / static_cast<float>(n);
+        float d1 = (p - 0.12f) * 26.0f;
+        float d2 = (p - 0.28f) * 30.0f;
+        float lub = std::exp(-(d1 * d1));
+        float dub = std::exp(-(d2 * d2)) * 0.72f;
+        buf[i] = std::sin(p * kTwoPi * 52.0f) * (lub + dub) * 0.85f;
+    }
+    return toPcm16(buf);
+}
+
+std::vector<int16_t> synthFootstepSnow(uint32_t seed) {
+    const int n = static_cast<int>(kSampleRate * 0.34f);
+    std::vector<float> buf(n, 0.0f);
+    float lp = 0.0f;
+    for (int i = 0; i < n; ++i) {
+        float t = static_cast<float>(i) / static_cast<float>(n);
+        float nz = xorshiftNoise(seed);
+        // Crisp snow-crystal compression crunch + muffled heel thump
+        float attack = std::min(1.0f, t / 0.08f);
+        float decay = std::exp(-t * 6.5f);
+        float crunch = (0.65f + 0.35f * std::sin(t * 55.0f));
+        lp += 0.18f * (nz - lp);
+        float thump = std::sin(t * kTwoPi * 22.0f) * std::exp(-t * 14.0f) * 0.35f;
+        buf[i] = (nz * 0.42f + lp * 0.65f) * attack * decay * crunch + thump;
+    }
+    return toPcm16(buf);
+}
+
+std::vector<int16_t> synthIceAxe(uint32_t seed) {
+    const int n = static_cast<int>(kSampleRate * 0.42f);
+    std::vector<float> buf(n, 0.0f);
+    for (int i = 0; i < n; ++i) {
+        float t = static_cast<float>(i) / static_cast<float>(kSampleRate);
+        float nz = xorshiftNoise(seed);
+        float env = std::exp(-t * 9.5f);
+        float ring = std::sin(kTwoPi * 1680.0f * t) * 0.45f
+                   + std::sin(kTwoPi * 4050.0f * t) * 0.28f;
+        float shatter = nz * std::exp(-t * 18.0f) * 0.55f;
+        buf[i] = (ring * env + shatter) * 0.85f;
+    }
+    return toPcm16(buf);
+}
+
+std::vector<int16_t> synthThunder(uint32_t seed) {
+    const int n = static_cast<int>(kSampleRate * 5.0f);
+    std::vector<float> buf(n, 0.0f);
+    float lp1 = 0.0f, lp2 = 0.0f;
+    for (int i = 0; i < n; ++i) {
+        float t = static_cast<float>(i) / static_cast<float>(kSampleRate);
+        float nz = xorshiftNoise(seed);
+        float crack = nz * std::exp(-t * 14.0f) * 0.85f;
+        lp1 += 0.012f * (nz - lp1);
+        lp2 += 0.0045f * (lp1 - lp2);
+        float rumbleMod = 0.72f + 0.28f * std::sin(t * 4.5f) * std::cos(t * 2.1f);
+        float rumble = lp2 * 3.8f * std::exp(-t * 0.65f) * rumbleMod;
+        buf[i] = std::clamp(crack + rumble, -0.98f, 0.98f);
+    }
+    return toPcm16(buf);
+}
+
+} // namespace
 
 AudioEngine::~AudioEngine() { shutdown(); }
 
+float AudioEngine::nextRandF() {
+    rng_ ^= rng_ << 13;
+    rng_ ^= rng_ >> 17;
+    rng_ ^= rng_ << 5;
+    return static_cast<float>(rng_ & 0xFFFFu) / 65535.0f;
+}
+
+uint32_t AudioEngine::createMonoBuffer(const std::vector<int16_t>& samples, int sampleRate) {
+    ALuint buf = 0;
+    alGenBuffers(1, &buf);
+    alBufferData(buf, AL_FORMAT_MONO16, samples.data(),
+                 static_cast<ALsizei>(samples.size() * sizeof(int16_t)), sampleRate);
+    return static_cast<uint32_t>(buf);
+}
+
 bool AudioEngine::init() {
     shutdown();
-    activeFootEnv_ = 0.0f;
-    activeAxeEnv_ = 0.0f;
-    activeThunderEnv_ = 0.0f;
-    snd_pcm_t* pcm = nullptr;
-    if (snd_pcm_open(&pcm, "default", SND_PCM_STREAM_PLAYBACK, 0) < 0) {
-        RFE_LOG("Audio", "ALSA default device unavailable (running silent)");
+
+    ALCdevice* dev = alcOpenDevice(nullptr);
+    if (!dev) {
+        RFE_LOG("Audio", "OpenAL device unavailable (running silent)");
         return false;
     }
-    if (snd_pcm_set_params(pcm,
-                           SND_PCM_FORMAT_FLOAT_LE,
-                           SND_PCM_ACCESS_RW_INTERLEAVED,
-                           2,
-                           static_cast<unsigned int>(kSampleRate),
-                           1,
-                           25000) < 0) {
-        snd_pcm_close(pcm);
-        RFE_LOG("Audio", "ALSA set_params failed (running silent)");
+
+    // Request OpenAL Soft HRTF for true 3D binaural headphone/speaker immersion
+    ALCint attrs[] = {
+        ALC_HRTF_SOFT, ALC_TRUE,
+        0
+    };
+    ALCcontext* ctx = alcCreateContext(dev, attrs);
+    if (!ctx) {
+        ctx = alcCreateContext(dev, nullptr);
+    }
+    if (!ctx || !alcMakeContextCurrent(ctx)) {
+        if (ctx) alcDestroyContext(ctx);
+        alcCloseDevice(dev);
+        RFE_LOG("Audio", "OpenAL context creation failed (running silent)");
         return false;
     }
-    pcmHandle_ = pcm;
-    running_.store(true, std::memory_order_release);
-    audioThread_ = std::thread(&AudioEngine::audioLoop, this);
-    RFE_LOG("Audio", "Native ALSA 44.1 kHz stereo procedural audio initialized");
+
+    device_ = dev;
+    context_ = ctx;
+    initialized_ = true;
+
+    ALCint hrtfStatus = 0;
+    alcGetIntegerv(dev, ALC_HRTF_STATUS_SOFT, 1, &hrtfStatus);
+    hrtfActive_ = (hrtfStatus == ALC_HRTF_ENABLED_SOFT || hrtfStatus == ALC_HRTF_HEADPHONES_DETECTED_SOFT);
+
+    alDistanceModel(AL_INVERSE_DISTANCE_CLAMPED);
+    alDopplerFactor(1.0f);
+    alSpeedOfSound(331.3f); // Cold Himalayan air
+
+    // Synthesize all 8 procedural mono buffers for 3D spatialization
+    bufWindLow_   = createMonoBuffer(synthWindLow(0x11223344u), kSampleRate);
+    bufWindHowl_  = createMonoBuffer(synthWindHowl(0x55667788u), kSampleRate);
+    bufRain_      = createMonoBuffer(synthRain(0x99AABBCCu), kSampleRate);
+    bufTentFlap_  = createMonoBuffer(synthTentFlap(0xDDEEFF11u), kSampleRate);
+    bufHeartbeat_ = createMonoBuffer(synthHeartbeat(), kSampleRate);
+    bufFootstep_  = createMonoBuffer(synthFootstepSnow(0x2468ACE0u), kSampleRate);
+    bufIceAxe_    = createMonoBuffer(synthIceAxe(0x13579BDFu), kSampleRate);
+    bufThunder_   = createMonoBuffer(synthThunder(0xCAFEBABEu), kSampleRate);
+
+    auto makeLoopSrc = [](uint32_t buf, bool relative, float refDist, float maxDist, float rolloff) -> uint32_t {
+        ALuint s = 0;
+        alGenSources(1, &s);
+        alSourcei(s, AL_BUFFER, static_cast<ALint>(buf));
+        alSourcei(s, AL_LOOPING, AL_TRUE);
+        alSourcei(s, AL_SOURCE_RELATIVE, relative ? AL_TRUE : AL_FALSE);
+        alSourcef(s, AL_REFERENCE_DISTANCE, refDist);
+        alSourcef(s, AL_MAX_DISTANCE, maxDist);
+        alSourcef(s, AL_ROLLOFF_FACTOR, rolloff);
+        alSourcef(s, AL_GAIN, 0.0f);
+        alSourcePlay(s);
+        return static_cast<uint32_t>(s);
+    };
+
+    srcWind3D_    = makeLoopSrc(bufWindLow_,   false, 12.0f, 120.0f, 0.35f);
+    srcHowl3D_    = makeLoopSrc(bufWindHowl_,  false, 10.0f, 100.0f, 0.45f);
+    srcRain3D_    = makeLoopSrc(bufRain_,      false, 8.0f,  80.0f,  0.40f);
+    srcHeartbeat_ = makeLoopSrc(bufHeartbeat_, true,  1.0f,  10.0f,  0.0f);
+
+    auto makeOneShotSrc = [](uint32_t buf, float refDist, float maxDist, float rolloff) -> uint32_t {
+        ALuint s = 0;
+        alGenSources(1, &s);
+        alSourcei(s, AL_BUFFER, static_cast<ALint>(buf));
+        alSourcei(s, AL_LOOPING, AL_FALSE);
+        alSourcei(s, AL_SOURCE_RELATIVE, AL_FALSE);
+        alSourcef(s, AL_REFERENCE_DISTANCE, refDist);
+        alSourcef(s, AL_MAX_DISTANCE, maxDist);
+        alSourcef(s, AL_ROLLOFF_FACTOR, rolloff);
+        return static_cast<uint32_t>(s);
+    };
+
+    srcFootstep_ = makeOneShotSrc(bufFootstep_, 1.5f, 25.0f, 1.0f);
+    srcIceAxe_   = makeOneShotSrc(bufIceAxe_,   2.0f, 40.0f, 1.0f);
+    srcThunder_  = makeOneShotSrc(bufThunder_, 180.0f, 4000.0f, 0.35f);
+
+    RFE_LOG("Audio", "OpenAL Soft 3D Spatial Audio initialized (HRTF=%s, 44.1kHz)",
+            hrtfActive_ ? "ENABLED" : "STEREO-3D");
     return true;
 }
 
 void AudioEngine::shutdown() {
-    running_.store(false, std::memory_order_release);
-    if (audioThread_.joinable()) {
-        audioThread_.join();
+    if (!initialized_) return;
+    clearCampEmitters();
+
+    ALuint srcs[] = {srcWind3D_, srcHowl3D_, srcRain3D_, srcHeartbeat_, srcFootstep_, srcIceAxe_, srcThunder_};
+    for (ALuint s : srcs) {
+        if (s) {
+            alSourceStop(s);
+            alDeleteSources(1, &s);
+        }
     }
-    if (pcmHandle_) {
-        auto* pcm = static_cast<snd_pcm_t*>(pcmHandle_);
-        snd_pcm_drop(pcm);
-        snd_pcm_close(pcm);
-        pcmHandle_ = nullptr;
+    srcWind3D_ = srcHowl3D_ = srcRain3D_ = srcHeartbeat_ = srcFootstep_ = srcIceAxe_ = srcThunder_ = 0;
+
+    ALuint bufs[] = {bufWindLow_, bufWindHowl_, bufRain_, bufTentFlap_, bufHeartbeat_, bufFootstep_, bufIceAxe_, bufThunder_};
+    for (ALuint b : bufs) {
+        if (b) alDeleteBuffers(1, &b);
     }
+    bufWindLow_ = bufWindHowl_ = bufRain_ = bufTentFlap_ = bufHeartbeat_ = bufFootstep_ = bufIceAxe_ = bufThunder_ = 0;
+
+    alcMakeContextCurrent(nullptr);
+    if (context_) {
+        alcDestroyContext(static_cast<ALCcontext*>(context_));
+        context_ = nullptr;
+    }
+    if (device_) {
+        alcCloseDevice(static_cast<ALCdevice*>(device_));
+        device_ = nullptr;
+    }
+    initialized_ = false;
+    hrtfActive_ = false;
+}
+
+void AudioEngine::setListener(const glm::vec3& pos, const glm::vec3& vel,
+                              const glm::vec3& forward, const glm::vec3& up) {
+    if (!initialized_) return;
+    listenerPos_ = pos;
+    alListener3f(AL_POSITION, pos.x, pos.y, pos.z);
+    alListener3f(AL_VELOCITY, vel.x, vel.y, vel.z);
+    float ori[6] = {forward.x, forward.y, forward.z, up.x, up.y, up.z};
+    alListenerfv(AL_ORIENTATION, ori);
+}
+
+void AudioEngine::registerCampEmitter(const glm::vec3& worldPos) {
+    if (!initialized_ || !bufTentFlap_) return;
+    ALuint s = 0;
+    alGenSources(1, &s);
+    alSourcei(s, AL_BUFFER, static_cast<ALint>(bufTentFlap_));
+    alSourcei(s, AL_LOOPING, AL_TRUE);
+    alSourcei(s, AL_SOURCE_RELATIVE, AL_FALSE);
+    alSource3f(s, AL_POSITION, worldPos.x, worldPos.y, worldPos.z);
+    alSourcef(s, AL_REFERENCE_DISTANCE, 12.0f);
+    alSourcef(s, AL_MAX_DISTANCE, 160.0f);
+    alSourcef(s, AL_ROLLOFF_FACTOR, 1.35f);
+    alSourcef(s, AL_GAIN, 0.35f);
+    alSourcef(s, AL_PITCH, 0.92f + nextRandF() * 0.16f);
+    alSourcePlay(s);
+    campSources_.push_back(static_cast<uint32_t>(s));
+}
+
+void AudioEngine::clearCampEmitters() {
+    for (uint32_t s : campSources_) {
+        if (s) {
+            alSourceStop(s);
+            alDeleteSources(1, &s);
+        }
+    }
+    campSources_.clear();
 }
 
 void AudioEngine::setState(float altitudeM, float speedMs, float oxygenPct, bool wingsuit,
                            float rainIntensity, float stormWindMs) {
-    altitude_.store(altitudeM, std::memory_order_relaxed);
-    speed_.store(speedMs, std::memory_order_relaxed);
-    oxygen_.store(oxygenPct, std::memory_order_relaxed);
-    wingsuit_.store(wingsuit, std::memory_order_relaxed);
-    rainIntensity_.store(rainIntensity, std::memory_order_relaxed);
-    stormWind_.store(stormWindMs, std::memory_order_relaxed);
-}
+    if (!initialized_) return;
 
-void AudioEngine::triggerFootstep() { footstepEnv_.store(1.0f, std::memory_order_relaxed); }
-void AudioEngine::triggerIceAxe() { iceAxeEnv_.store(1.0f, std::memory_order_relaxed); }
-void AudioEngine::triggerThunder() { thunderEnv_.store(1.0f, std::memory_order_relaxed); }
+    float altFactor = std::clamp((altitudeM - 4500.0f) / 4500.0f + (stormWindMs / 45.0f), 0.12f, 1.8f);
+    float speedFactor = std::clamp(speedMs / (wingsuit ? 65.0f : 12.0f), 0.0f, 1.5f);
 
-void AudioEngine::audioLoop() {
-    auto* pcm = static_cast<snd_pcm_t*>(pcmHandle_);
-    constexpr int kPeriodFrames = 512;
-    std::vector<float> buf(kPeriodFrames * 2, 0.0f);
-    while (running_.load(std::memory_order_acquire)) {
-        generate(buf.data(), kPeriodFrames);
-        snd_pcm_sframes_t written = snd_pcm_writei(pcm, buf.data(), kPeriodFrames);
-        if (written < 0) {
-            if (snd_pcm_recover(pcm, static_cast<int>(written), 1) < 0) {
-                RFE_LOG("Audio", "ALSA unrecoverable error (%ld), stopping audio thread", written);
-                break;
-            }
-        }
+    // Position 3D katabatic wind upwind (-X/-Z diagonal) from listener so turning your head shifts wind left/right!
+    glm::vec3 upwind = listenerPos_ + glm::vec3(-12.0f, 3.0f, -6.5f);
+    alSource3f(srcWind3D_, AL_POSITION, upwind.x, upwind.y, upwind.z);
+    alSourcef(srcWind3D_, AL_GAIN, std::clamp(0.18f + 0.32f * altFactor + (wingsuit ? 0.35f * speedFactor : 0.05f * speedFactor), 0.08f, 0.95f));
+    alSourcef(srcWind3D_, AL_PITCH, std::clamp(0.85f + 0.22f * altFactor + (wingsuit ? 0.35f * speedFactor : 0.0f), 0.75f, 1.65f));
+
+    glm::vec3 ridgeHowl = listenerPos_ + glm::vec3(-9.0f, 5.5f, -5.0f);
+    alSource3f(srcHowl3D_, AL_POSITION, ridgeHowl.x, ridgeHowl.y, ridgeHowl.z);
+    float howlGain = std::clamp((stormWindMs - 10.0f) / 35.0f * 0.45f + (wingsuit ? 0.42f * speedFactor : 0.0f), 0.0f, 0.75f);
+    alSourcef(srcHowl3D_, AL_GAIN, howlGain);
+    alSourcef(srcHowl3D_, AL_PITCH, std::clamp(0.90f + 0.35f * speedFactor + stormWindMs * 0.008f, 0.85f, 1.85f));
+
+    glm::vec3 rainPos = listenerPos_ + glm::vec3(0.0f, 6.0f, 0.0f);
+    alSource3f(srcRain3D_, AL_POSITION, rainPos.x, rainPos.y, rainPos.z);
+    alSourcef(srcRain3D_, AL_GAIN, std::clamp(rainIntensity * 0.52f, 0.0f, 0.75f));
+
+    // Scale 3D camp tent flapping volume & tempo with wind speed
+    float tentGain = std::clamp(0.18f + (stormWindMs / 35.0f) * 0.65f, 0.15f, 0.90f);
+    float tentPitch = std::clamp(0.82f + (stormWindMs / 45.0f) * 0.55f, 0.80f, 1.45f);
+    for (uint32_t cs : campSources_) {
+        alSourcef(cs, AL_GAIN, tentGain);
+        alSourcef(cs, AL_PITCH, tentPitch);
+    }
+
+    // Head-relative hypoxia heartbeat
+    if (oxygenPct < 65.0f) {
+        float intensity = std::clamp((65.0f - oxygenPct) / 45.0f, 0.0f, 1.0f);
+        float bpmScale = (75.0f + (65.0f - oxygenPct) * 1.4f) / 60.0f;
+        alSourcef(srcHeartbeat_, AL_GAIN, intensity * 0.65f);
+        alSourcef(srcHeartbeat_, AL_PITCH, std::clamp(bpmScale, 1.0f, 2.4f));
+    } else {
+        alSourcef(srcHeartbeat_, AL_GAIN, 0.0f);
     }
 }
 
-void AudioEngine::generate(float* out, int frames) {
-    float alt = altitude_.load(std::memory_order_relaxed);
-    float spd = speed_.load(std::memory_order_relaxed);
-    float oxy = oxygen_.load(std::memory_order_relaxed);
-    bool wing = wingsuit_.load(std::memory_order_relaxed);
-    float rain = rainIntensity_.load(std::memory_order_relaxed);
-    float stormW = stormWind_.load(std::memory_order_relaxed);
+void AudioEngine::triggerFootstepAt(const glm::vec3& worldPos) {
+    if (!initialized_ || !srcFootstep_) return;
+    alSourceStop(srcFootstep_);
+    alSource3f(srcFootstep_, AL_POSITION, worldPos.x, worldPos.y, worldPos.z);
+    alSourcef(srcFootstep_, AL_GAIN, 0.55f);
+    alSourcef(srcFootstep_, AL_PITCH, 0.90f + nextRandF() * 0.22f);
+    alSourcePlay(srcFootstep_);
+}
 
-    float altFactor = std::clamp((alt - 4500.0f) / 4500.0f + (stormW / 45.0f), 0.1f, 1.8f);
-    float speedFactor = std::clamp(spd / (wing ? 65.0f : 12.0f), 0.0f, 1.5f);
+void AudioEngine::triggerIceAxeAt(const glm::vec3& worldPos) {
+    if (!initialized_ || !srcIceAxe_) return;
+    alSourceStop(srcIceAxe_);
+    alSource3f(srcIceAxe_, AL_POSITION, worldPos.x, worldPos.y, worldPos.z);
+    alSourcef(srcIceAxe_, AL_GAIN, 0.72f);
+    alSourcef(srcIceAxe_, AL_PITCH, 0.94f + nextRandF() * 0.14f);
+    alSourcePlay(srcIceAxe_);
+}
 
-    float footEnv = footstepEnv_.exchange(0.0f, std::memory_order_relaxed);
-    if (footEnv > 0.0f) activeFootEnv_ = footEnv;
+void AudioEngine::triggerThunderAt(const glm::vec3& worldPos) {
+    if (!initialized_ || !srcThunder_) return;
+    alSourceStop(srcThunder_);
+    alSource3f(srcThunder_, AL_POSITION, worldPos.x, worldPos.y, worldPos.z);
+    alSourcef(srcThunder_, AL_GAIN, 0.95f);
+    alSourcef(srcThunder_, AL_PITCH, 0.85f + nextRandF() * 0.22f);
+    alSourcePlay(srcThunder_);
+}
 
-    float axeEnv = iceAxeEnv_.exchange(0.0f, std::memory_order_relaxed);
-    if (axeEnv > 0.0f) { activeAxeEnv_ = axeEnv; axePhase_ = 0.0f; }
+void AudioEngine::triggerFootstep() {
+    triggerFootstepAt(listenerPos_ + glm::vec3(0.0f, -1.6f, 0.0f));
+}
 
-    float thEnv = thunderEnv_.exchange(0.0f, std::memory_order_relaxed);
-    if (thEnv > 0.0f) activeThunderEnv_ = thEnv;
+void AudioEngine::triggerIceAxe() {
+    triggerIceAxeAt(listenerPos_ + glm::vec3(0.0f, -0.4f, 0.0f));
+}
 
-    for (int i = 0; i < frames; ++i) {
-        rng_ ^= rng_ << 13; rng_ ^= rng_ >> 17; rng_ ^= rng_ << 5;
-        float noise = (static_cast<float>(rng_ & 0xFFFF) / 32767.5f) - 1.0f;
-
-        gustPhase_ += kTwoPi * 0.14f / kSampleRate;
-        if (gustPhase_ > kTwoPi) gustPhase_ -= kTwoPi;
-        float gust = 0.65f + 0.35f * std::sin(gustPhase_) + 0.15f * std::sin(gustPhase_ * 2.3f);
-
-        float cutoff = std::clamp(0.02f + 0.06f * altFactor + 0.14f * speedFactor, 0.02f, 0.35f);
-        lpWind_ += cutoff * (noise - lpWind_);
-
-        float fCenter = 0.045f + 0.025f * gust + (wing ? 0.04f : 0.0f);
-        bpWind1_ += fCenter * (noise * 0.35f - bpWind2_ - 0.18f * bpWind1_);
-        bpWind2_ += fCenter * bpWind1_;
-
-        float windGain = (0.10f + 0.18f * altFactor) * gust + (wing ? 0.28f * speedFactor : 0.03f * speedFactor);
-        float windSample = (lpWind_ * 0.85f + bpWind1_ * 0.45f) * windGain;
-
-        float footSample = 0.0f;
-        if (activeFootEnv_ > 0.001f) { footSample = noise * activeFootEnv_ * 0.28f; activeFootEnv_ *= 0.9991f; }
-
-        float axeSample = 0.0f;
-        if (activeAxeEnv_ > 0.001f) {
-            axePhase_ += kTwoPi * 1680.0f / kSampleRate;
-            float ring = std::sin(axePhase_) * 0.6f + std::sin(axePhase_ * 2.41f) * 0.4f;
-            axeSample = (ring + noise * 0.25f) * activeAxeEnv_ * 0.24f;
-            activeAxeEnv_ *= 0.9994f;
-        }
-
-        float heartSample = 0.0f;
-        if (oxy < 65.0f) {
-            float bpm = 75.0f + (65.0f - oxy) * 1.4f;
-            heartPhase_ += (bpm / 60.0f) / kSampleRate;
-            if (heartPhase_ >= 1.0f) heartPhase_ -= 1.0f;
-            float lub = std::exp(-std::pow((heartPhase_ - 0.10f) * 28.0f, 2.0f));
-            float dub = std::exp(-std::pow((heartPhase_ - 0.26f) * 32.0f, 2.0f)) * 0.7f;
-            float intensity = std::clamp((65.0f - oxy) / 45.0f, 0.0f, 1.0f);
-            heartSample = std::sin(heartPhase_ * kTwoPi * 48.0f) * (lub + dub) * intensity * 0.28f;
-        }
-
-        // Rain patter (high-passed hiss + droplet pops)
-        float rainSample = 0.0f;
-        if (rain > 0.01f) {
-            lpRain_ += 0.25f * (noise - lpRain_);
-            float hpRain = noise - lpRain_;
-            float drop = ((rng_ & 0x3FFu) == 0u) ? 0.45f : 0.0f;
-            rainSample = (hpRain * 0.22f + drop) * std::min(rain, 1.4f);
-        }
-
-        // Rolling sub-bass thunderclap
-        float thunderSample = 0.0f;
-        if (activeThunderEnv_ > 0.002f) {
-            lpThunder_ += 0.0065f * (noise - lpThunder_);
-            thunderSample = lpThunder_ * activeThunderEnv_ * 1.85f;
-            activeThunderEnv_ *= 0.999935f;
-        }
-
-        out[i * 2 + 0] = std::clamp(windSample + footSample + axeSample + heartSample + rainSample + thunderSample, -0.92f, 0.92f);
-        out[i * 2 + 1] = std::clamp(windSample * 0.96f + footSample + axeSample + heartSample + rainSample * 0.94f + thunderSample, -0.92f, 0.92f);
-    }
+void AudioEngine::triggerThunder() {
+    triggerThunderAt(listenerPos_ + glm::vec3(120.0f, 80.0f, 60.0f));
 }
 
 } // namespace rfe

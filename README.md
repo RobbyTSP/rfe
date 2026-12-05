@@ -1,8 +1,11 @@
-# RFE — Rocolly Foxy Engine (Beta 0.4.5)
+# RFE — Rocolly Foxy Engine (Beta 0.5.0)
 
-A lightweight, **100% native X11 (zero SDL2) / C++20 / Vulkan 1.4 / Slang (`slangc`)** 3D game engine (`f64` precision) designed for massive 1:1 scale open-world terrain, 4K mipmapped PBR materials, raymarched weather & storms, 3D Perlin-Worley volumetric clouds, astronomically accurate J2000 universe, Ray-Cone Tracing, procedural 3D meshes, native ALSA audio, and high-performance rendering.
+A lightweight, **100% native X11 (zero SDL2) / C++20 / Vulkan 1.4 / Slang (`slangc`) / OpenAL Soft 3D** 3D game engine (`f64` precision) designed for massive 1:1 scale open-world terrain, 4K mipmapped PBR materials, raymarched weather & storms, 3D Perlin-Worley volumetric clouds, astronomically accurate J2000 universe, Ray-Cone Tracing, procedural 3D meshes, true 3D HRTF spatial audio, and high-performance rendering.
 
-## Features (Beta 0.4.5)
+## Features (Beta 0.5.0)
+
+- **3D Spatial OpenAL Soft Audio (`rfe::AudioEngine`)**:
+  - Hardware/software **HRTF binaural 3D audio**, Doppler velocity, directional 3D katabatic wind, 3D lightning-aligned thunderclaps, persistent 3D camp tent-flapping emitters, and 3D positional snow footsteps & ice-axe strikes.
 
 - **Native X11 + XInput2 Windowing (`rfe::Window`)**:
   - Direct Xlib windowing + `VK_KHR_xlib_surface` + **XInput2 raw hardware mouse deltas (`XI_RawMotion`)** with zero SDL2 overhead.
@@ -34,13 +37,13 @@ A lightweight, **100% native X11 (zero SDL2) / C++20 / Vulkan 1.4 / Slang (`slan
 - **Procedural 3D Meshes (`rfe::Mesh`)**: Indexed device-local meshes with `pos/normal/uv` (`createGeodesicDomeTent`, `createFlagPole`, `createRockBoulder`).
 - **1:1 Bicubic Terrarium DEM Terrain (`rfe::Terrain`)**: Decodes Mapzen Terrarium PNGs with Catmull-Rom bicubic interpolation into 64 frustum-culled Vulkan chunks, exports a GPU `R16_UNORM` heightmap for ray-cone tracing, and builds a 512×512 hypsometric contour minimap.
 - **Zero-Stall HUD (`rfe::HudRenderer`)**: Pre-baked `stb_truetype` ASCII glyph atlas rendered via push constants.
-- **Procedural Audio (`rfe::AudioEngine`)**: Lock-free 44.1 kHz stereo native Linux ALSA synthesizer.
+- **Procedural 3D Audio (`rfe::AudioEngine`)**: 44.1 kHz OpenAL Soft 3D spatial synthesizer with HRTF & Doppler.
 
 ## Prerequisites
 
 - C++20 compiler (`g++` or `clang++`) & CMake ≥ 3.20
 - Vulkan SDK (`libvulkan-dev`) & `slangc`
-- `libX11`, `libXi` (XInput2), `alsa` (`libasound2-dev`), `glm`, `stb`
+- `libX11`, `libXi` (XInput2), `openal` (`libopenal-dev`), `glm`, `stb`
 
 ## Build Standalone
 
