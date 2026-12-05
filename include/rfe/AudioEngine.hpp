@@ -49,6 +49,7 @@ private:
     bool hrtfActive_ = false;
 
     glm::vec3 listenerPos_{0.0f};
+    glm::vec3 listenerVel_{0.0f};
     uint32_t rng_ = 0x9E3779B9u;
 
     // Procedural PCM OpenAL buffers

@@ -45,17 +45,19 @@ std::vector<int16_t> toPcm16(const std::vector<float>& fbuf) {
 }
 
 std::vector<int16_t> synthWindLow(uint32_t seed) {
-    constexpr int kFade = 4410;
-    const int n = kSampleRate * 6 + kFade;
+    constexpr int kFade = 8820;
+    const int n = kSampleRate * 8 + kFade;
     std::vector<float> buf(n, 0.0f);
-    float lp1 = 0.0f, lp2 = 0.0f;
+    float lp1 = 0.0f, lp2 = 0.0f, lp3 = 0.0f;
     for (int i = 0; i < n; ++i) {
         float t = static_cast<float>(i) / static_cast<float>(kSampleRate);
         float nz = xorshiftNoise(seed);
-        float gust = 0.65f + 0.25f * std::sin(kTwoPi * t / 6.0f) + 0.14f * std::sin(kTwoPi * 2.0f * t / 6.0f + 1.1f);
-        lp1 += 0.035f * (nz - lp1);
-        lp2 += 0.012f * (lp1 - lp2);
-        buf[i] = (lp1 * 0.55f + lp2 * 1.45f) * gust * 0.95f;
+        // Slow organic mountain air swell (no fast rhythmic pulsing)
+        float swell = 0.78f + 0.16f * std::sin(kTwoPi * t / 8.0f) + 0.08f * std::sin(kTwoPi * 3.0f * t / 8.0f + 1.3f);
+        lp1 += 0.024f * (nz - lp1);
+        lp2 += 0.009f * (lp1 - lp2);
+        lp3 += 0.004f * (lp2 - lp3);
+        buf[i] = (lp2 * 0.85f + lp3 * 1.35f) * swell * 0.80f;
     }
     crossfadeLoop(buf, kFade);
     return toPcm16(buf);
@@ -100,19 +102,19 @@ std::vector<int16_t> synthRain(uint32_t seed) {
 }
 
 std::vector<int16_t> synthTentFlap(uint32_t seed) {
-    constexpr int kFade = 3000;
-    const int n = kSampleRate * 3 + kFade;
+    constexpr int kFade = 6615;
+    const int n = kSampleRate * 6 + kFade;
     std::vector<float> buf(n, 0.0f);
-    float lp = 0.0f;
+    float lp = 0.0f, lpEnv = 0.0f;
     for (int i = 0; i < n; ++i) {
-        float t = static_cast<float>(i) / static_cast<float>(kSampleRate);
         float nz = xorshiftNoise(seed);
-        // Periodic nylon fabric ripples + sharp wind snaps
-        float flutter = 0.5f + 0.5f * std::sin(kTwoPi * 5.0f * t + std::sin(kTwoPi * t) * 1.6f);
-        float snap = std::pow(std::max(0.0f, std::sin(kTwoPi * 3.0f * t + 0.4f)), 10.0f);
-        lp += 0.09f * (nz - lp);
-        float fabric = lp * (0.45f + 0.75f * flutter) + (nz - lp) * snap * 0.65f;
-        buf[i] = fabric * 0.90f;
+        float envNz = xorshiftNoise(seed);
+        // Organic aperiodic wind-driven nylon rustle (eliminates rhythmic 3Hz/5Hz "train" chugging!)
+        lpEnv += 0.00035f * (std::abs(envNz) - lpEnv);
+        float gustEnv = std::clamp(lpEnv * 2.4f, 0.10f, 1.0f);
+        lp += 0.045f * (nz - lp);
+        float softRustle = lp * gustEnv * 0.55f;
+        buf[i] = softRustle;
     }
     crossfadeLoop(buf, kFade);
     return toPcm16(buf);
@@ -324,6 +326,7 @@ void AudioEngine::setListener(const glm::vec3& pos, const glm::vec3& vel,
                               const glm::vec3& forward, const glm::vec3& up) {
     if (!initialized_) return;
     listenerPos_ = pos;
+    listenerVel_ = vel;
     alListener3f(AL_POSITION, pos.x, pos.y, pos.z);
     alListener3f(AL_VELOCITY, vel.x, vel.y, vel.z);
     float ori[6] = {forward.x, forward.y, forward.z, up.x, up.y, up.z};
@@ -361,28 +364,33 @@ void AudioEngine::setState(float altitudeM, float speedMs, float oxygenPct, bool
                            float rainIntensity, float stormWindMs) {
     if (!initialized_) return;
 
-    float altFactor = std::clamp((altitudeM - 4500.0f) / 4500.0f + (stormWindMs / 45.0f), 0.12f, 1.8f);
+    float stormNorm = std::clamp((stormWindMs - 6.0f) / 40.0f, 0.0f, 1.0f);
+    float altFactor = std::clamp((altitudeM - 5200.0f) / 4500.0f, 0.0f, 1.0f);
     float speedFactor = std::clamp(speedMs / (wingsuit ? 65.0f : 12.0f), 0.0f, 1.5f);
 
-    // Position 3D katabatic wind upwind (-X/-Z diagonal) from listener so turning your head shifts wind left/right!
+    // Position 3D katabatic wind upwind (-X/-Z diagonal) & match listenerVel_ (no fake Doppler wobble on ambient wind!)
     glm::vec3 upwind = listenerPos_ + glm::vec3(-12.0f, 3.0f, -6.5f);
     alSource3f(srcWind3D_, AL_POSITION, upwind.x, upwind.y, upwind.z);
-    alSourcef(srcWind3D_, AL_GAIN, std::clamp(0.18f + 0.32f * altFactor + (wingsuit ? 0.35f * speedFactor : 0.05f * speedFactor), 0.08f, 0.95f));
-    alSourcef(srcWind3D_, AL_PITCH, std::clamp(0.85f + 0.22f * altFactor + (wingsuit ? 0.35f * speedFactor : 0.0f), 0.75f, 1.65f));
+    alSource3f(srcWind3D_, AL_VELOCITY, listenerVel_.x, listenerVel_.y, listenerVel_.z);
+    float windGain = std::clamp(0.08f + 0.12f * altFactor + 0.48f * stormNorm + (wingsuit ? 0.38f * speedFactor : 0.03f * speedFactor), 0.05f, 0.90f);
+    alSourcef(srcWind3D_, AL_GAIN, windGain);
+    alSourcef(srcWind3D_, AL_PITCH, std::clamp(0.88f + 0.25f * stormNorm + (wingsuit ? 0.35f * speedFactor : 0.0f), 0.80f, 1.65f));
 
     glm::vec3 ridgeHowl = listenerPos_ + glm::vec3(-9.0f, 5.5f, -5.0f);
     alSource3f(srcHowl3D_, AL_POSITION, ridgeHowl.x, ridgeHowl.y, ridgeHowl.z);
-    float howlGain = std::clamp((stormWindMs - 10.0f) / 35.0f * 0.45f + (wingsuit ? 0.42f * speedFactor : 0.0f), 0.0f, 0.75f);
+    alSource3f(srcHowl3D_, AL_VELOCITY, listenerVel_.x, listenerVel_.y, listenerVel_.z);
+    float howlGain = std::clamp(stormNorm * 0.48f + (wingsuit ? 0.42f * speedFactor : 0.0f), 0.0f, 0.72f);
     alSourcef(srcHowl3D_, AL_GAIN, howlGain);
-    alSourcef(srcHowl3D_, AL_PITCH, std::clamp(0.90f + 0.35f * speedFactor + stormWindMs * 0.008f, 0.85f, 1.85f));
+    alSourcef(srcHowl3D_, AL_PITCH, std::clamp(0.92f + 0.35f * speedFactor + stormNorm * 0.28f, 0.85f, 1.85f));
 
     glm::vec3 rainPos = listenerPos_ + glm::vec3(0.0f, 6.0f, 0.0f);
     alSource3f(srcRain3D_, AL_POSITION, rainPos.x, rainPos.y, rainPos.z);
-    alSourcef(srcRain3D_, AL_GAIN, std::clamp(rainIntensity * 0.52f, 0.0f, 0.75f));
+    alSource3f(srcRain3D_, AL_VELOCITY, listenerVel_.x, listenerVel_.y, listenerVel_.z);
+    alSourcef(srcRain3D_, AL_GAIN, std::clamp(rainIntensity * 0.50f, 0.0f, 0.72f));
 
-    // Scale 3D camp tent flapping volume & tempo with wind speed
-    float tentGain = std::clamp(0.18f + (stormWindMs / 35.0f) * 0.65f, 0.15f, 0.90f);
-    float tentPitch = std::clamp(0.82f + (stormWindMs / 45.0f) * 0.55f, 0.80f, 1.45f);
+    // Gentle nylon breeze in CLEAR weather, rising naturally during storms/blizzards
+    float tentGain = std::clamp(0.04f + stormNorm * 0.42f, 0.04f, 0.50f);
+    float tentPitch = std::clamp(0.88f + stormNorm * 0.32f, 0.85f, 1.25f);
     for (uint32_t cs : campSources_) {
         alSourcef(cs, AL_GAIN, tentGain);
         alSourcef(cs, AL_PITCH, tentPitch);
