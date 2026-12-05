@@ -35,6 +35,8 @@ Key keysymToRfeKey(KeySym ks) {
         case XK_r: case XK_R: return Key::R;
         case XK_space:        return Key::Space;
         case XK_Shift_L:      return Key::LShift;
+        case XK_Control_L:
+        case XK_Control_R:    return Key::LCtrl;
         case XK_Tab:          return Key::Tab;
         case XK_Escape:       return Key::Escape;
         case XK_bracketleft:  return Key::LeftBracket;

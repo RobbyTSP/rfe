@@ -137,12 +137,12 @@ void addTubeSegment(std::vector<MeshVertex>& verts, std::vector<uint32_t>& indic
     }
 }
 
-// Shared doorway constants for shell, poles, and hinged door flap
+// Shared doorway constants for shell, poles, and realistic roll-up fabric entrance
 constexpr int kTentRings = 12;
 constexpr int kTentSectors = 24;
 constexpr int kDoorSecMin = 5;  // theta = 75 deg .. 105 deg around +Z (s = 6 is +Z)
 constexpr int kDoorSecMax = 6;  // 2 sectors wide (~1.38m clear width at base)
-constexpr int kDoorMaxRing = 8; // ~1.95m clear arch height
+constexpr int kDoorMaxRing = 6; // Realistic crouch-in alpine doorway (~1.42m clear arch height!)
 
 } // namespace
 
@@ -223,7 +223,7 @@ Mesh Mesh::createExpeditionTentShell(const VulkanContext& ctx, float radius, flo
         }
     }
 
-    // Vestibule roof hood connecting dome top of door to front vestibule arch
+    // Vestibule roof hood connecting dome top of door to front vestibule arch (fixed outward +Y winding!)
     {
         glm::vec3 dL = domePt(kDoorMaxRing, kDoorSecMin, radius, height);
         glm::vec3 dM = domePt(kDoorMaxRing, kDoorSecMin + 1, radius, height);
@@ -232,11 +232,32 @@ Mesh Mesh::createExpeditionTentShell(const VulkanContext& ctx, float radius, flo
         glm::vec3 fL(topX, doorArchH, vestZ);
         glm::vec3 fM(0.0f, doorArchH + 0.08f, vestZ);
         glm::vec3 fR(-topX, doorArchH, vestZ);
-        addQuad(verts, indices, dL, fL, fM, dM, {0.0f, 0.72f}, {0.0f, 0.90f}, {0.5f, 0.90f}, {0.5f, 0.72f}, false);
-        addQuad(verts, indices, dM, fM, fR, dR, {0.5f, 0.72f}, {0.5f, 0.90f}, {1.0f, 0.90f}, {1.0f, 0.72f}, false);
+        addQuad(verts, indices, dL, fL, fM, dM, {0.0f, 0.72f}, {0.0f, 0.90f}, {0.5f, 0.90f}, {0.5f, 0.72f}, true);
+        addQuad(verts, indices, dM, fM, fR, dR, {0.5f, 0.72f}, {0.5f, 0.90f}, {1.0f, 0.90f}, {1.0f, 0.72f}, true);
         glm::vec3 off(0.0f, -wallThick, 0.0f);
-        addQuad(verts, indices, dL + off, fL + off, fM + off, dM + off, {0.0f, 2.72f}, {0.0f, 2.90f}, {0.5f, 2.90f}, {0.5f, 2.72f}, true);
-        addQuad(verts, indices, dM + off, fM + off, fR + off, dR + off, {0.5f, 2.72f}, {0.5f, 2.90f}, {1.0f, 2.90f}, {1.0f, 2.72f}, true);
+        addQuad(verts, indices, dL + off, fL + off, fM + off, dM + off, {0.0f, 2.72f}, {0.0f, 2.90f}, {0.5f, 2.90f}, {0.5f, 2.72f}, false);
+        addQuad(verts, indices, dM + off, fM + off, fR + off, dR + off, {0.5f, 2.72f}, {0.5f, 2.90f}, {1.0f, 2.90f}, {1.0f, 2.72f}, false);
+
+        // Closed front arch doorframe rim (seals the gap between outer & inner walls -> zero see-through slits!)
+        for (int side = 0; side < 2; ++side) {
+            float xFront = (side == 0) ? doorHalfW : -doorHalfW;
+            float inXShift = (side == 0) ? -wallThick : wallThick;
+            for (int r = 0; r < kDoorMaxRing; ++r) {
+                float frac0 = static_cast<float>(r) / kDoorMaxRing;
+                float frac1 = static_cast<float>(r + 1) / kDoorMaxRing;
+                float x0 = xFront * std::cos(frac0 * kPi * 0.42f);
+                float x1 = xFront * std::cos(frac1 * kPi * 0.42f);
+                float y0 = std::sin(frac0 * kPi * 0.5f) * doorArchH;
+                float y1 = std::sin(frac1 * kPi * 0.5f) * doorArchH;
+                addQuad(verts, indices,
+                        {x0, y0, vestZ}, {x1, y1, vestZ},
+                        {x1 + inXShift, y1, vestZ - 0.02f}, {x0 + inXShift, y0, vestZ - 0.02f},
+                        {0.96f, frac0}, {0.96f, frac1}, {0.99f, frac1}, {0.99f, frac0}, (side == 1));
+            }
+        }
+        // Top arch lintel rim sealing outer-to-inner hood
+        addQuad(verts, indices, fL, fM, fM + off, fL + off, {0.96f, 0.0f}, {0.96f, 0.5f}, {0.99f, 0.5f}, {0.99f, 0.0f}, false);
+        addQuad(verts, indices, fM, fR, fR + off, fM + off, {0.96f, 0.5f}, {0.96f, 1.0f}, {0.99f, 1.0f}, {0.99f, 0.5f}, false);
     }
 
     // 3. Flared waterproof snow skirt around outer base
@@ -310,32 +331,60 @@ Mesh Mesh::createExpeditionTentFlap(const VulkanContext& ctx, float radius, floa
     std::vector<MeshVertex> verts;
     std::vector<uint32_t> indices;
 
-    // Local hinge space: origin (0,0,0) = left door hinge edge (x = +doorHalfW in tent space)
+    // RFE 0.5.9.1: Realistic arched roll-up fabric entrance curtain in TOP-ARCH local space!
+    // Origin (0,0,0) = top center of the doorway arch; curtain hangs DOWN from y=0 to y=-doorArchH
+    // Scaling Y by (1.0 - openAnim) cleanly unzips & rolls the fabric upward into the top bundle!
     const float doorHalfW = std::cos(static_cast<float>(kDoorSecMin) / kTentSectors * 2.0f * kPi) * radius;
     const float doorArchH = std::sin(static_cast<float>(kDoorMaxRing) / kTentRings * (kPi * 0.5f)) * height;
 
-    constexpr int kRows = 8;
+    constexpr int kRows = 10;
     for (int r = 0; r < kRows; ++r) {
         float f0 = static_cast<float>(r) / kRows;
         float f1 = static_cast<float>(r + 1) / kRows;
-        float y0 = std::sin(f0 * kPi * 0.5f) * doorArchH;
-        float y1 = std::sin(f1 * kPi * 0.5f) * doorArchH;
-        float half0 = doorHalfW * std::cos(f0 * kPi * 0.42f);
-        float half1 = doorHalfW * std::cos(f1 * kPi * 0.42f);
-        float xL0 = -(doorHalfW - half0), xR0 = -(doorHalfW + half0);
-        float xL1 = -(doorHalfW - half1), xR1 = -(doorHalfW + half1);
+        float y0 = std::sin(f0 * kPi * 0.5f) * doorArchH - doorArchH;
+        float y1 = std::sin(f1 * kPi * 0.5f) * doorArchH - doorArchH;
+        float half0 = doorHalfW * std::cos(f0 * kPi * 0.42f) + 0.02f;
+        float half1 = doorHalfW * std::cos(f1 * kPi * 0.42f) + 0.02f;
+        // Slight outward taut fabric billow
+        float zCurve0 = std::sin(f0 * kPi) * 0.03f;
+        float zCurve1 = std::sin(f1 * kPi) * 0.03f;
         float v0 = f0 * 0.72f;
         float v1 = f1 * 0.72f;
 
-        // Outer face (+Z) with zipper seam along u=0.96
+        // Left half & right half meet at a realistic central twin-zipper track (u = 0.96)!
         addQuad(verts, indices,
-                {xL0, y0, 0.015f}, {xL1, y1, 0.015f}, {xR1, y1, 0.015f}, {xR0, y0, 0.015f},
-                {0.02f, v0}, {0.02f, v1}, {0.98f, v1}, {0.98f, v0}, false);
-        // Inner face (-Z) with warm cream inner lining (uv.y in [2..3])
+                {-half0, y0, zCurve0 + 0.015f}, {-half1, y1, zCurve1 + 0.015f},
+                {0.0f,   y1, zCurve1 + 0.025f}, {0.0f,   y0, zCurve0 + 0.025f},
+                {0.04f, v0}, {0.04f, v1}, {0.97f, v1}, {0.97f, v0}, true);
         addQuad(verts, indices,
-                {xL0, y0, -0.015f}, {xL1, y1, -0.015f}, {xR1, y1, -0.015f}, {xR0, y0, -0.015f},
-                {0.02f, 2.0f + v0}, {0.02f, 2.0f + v1}, {0.98f, 2.0f + v1}, {0.98f, 2.0f + v0}, true);
+                {0.0f,  y0, zCurve0 + 0.025f}, {0.0f,  y1, zCurve1 + 0.025f},
+                {half1, y1, zCurve1 + 0.015f}, {half0, y0, zCurve0 + 0.015f},
+                {0.97f, v0}, {0.97f, v1}, {0.04f, v1}, {0.04f, v0}, true);
+
+        // Inner warm lining facing inside the tent (-Z)
+        addQuad(verts, indices,
+                {-half0, y0, zCurve0 - 0.015f}, {-half1, y1, zCurve1 - 0.015f},
+                {half1,  y1, zCurve1 - 0.015f}, {half0,  y0, zCurve0 - 0.015f},
+                {0.04f, 2.0f + v0}, {0.04f, 2.0f + v1}, {0.96f, 2.0f + v1}, {0.96f, 2.0f + v0}, false);
     }
+
+    Mesh m;
+    m.upload(ctx, verts, indices);
+    return m;
+}
+
+Mesh Mesh::createExpeditionTentRoll(const VulkanContext& ctx, float radius, float height) {
+    std::vector<MeshVertex> verts;
+    std::vector<uint32_t> indices;
+
+    // Neatly rolled-up nylon door fabric bundle tied with two toggle straps at the top of the doorway arch
+    const float doorHalfW = std::cos(static_cast<float>(kDoorSecMin) / kTentSectors * 2.0f * kPi) * radius;
+    const float rollHalfW = doorHalfW * 0.56f;
+    addTubeSegment(verts, indices, {-rollHalfW, 0.0f, 0.04f}, {rollHalfW, 0.0f, 0.04f}, 0.075f, 10);
+    // Two dark tie-back toggle loops around the rolled bundle
+    addTubeSegment(verts, indices, {-rollHalfW * 0.55f, -0.085f, 0.04f}, {-rollHalfW * 0.55f, 0.095f, 0.04f}, 0.012f, 5);
+    addTubeSegment(verts, indices, { rollHalfW * 0.55f, -0.085f, 0.04f}, { rollHalfW * 0.55f, 0.095f, 0.04f}, 0.012f, 5);
+    (void)height;
 
     Mesh m;
     m.upload(ctx, verts, indices);
@@ -690,11 +739,11 @@ Mesh Mesh::createTentSnowPlatform(const VulkanContext& ctx, float radius) {
     std::vector<MeshVertex> verts;
     std::vector<uint32_t> indices;
 
-    // RFE 0.5.9: Level hand-shoveled 3D packed-snow terrace under each tent + sloped snow embankment
+    // RFE 0.5.9.1: Level hand-shoveled 3D packed-snow terrace under each tent + deep sloped embankment
     constexpr int kSides = 24;
     const float yTop = 0.02f;
-    const float yBot = -1.25f;
-    const float rOuter = radius + 0.95f;
+    const float yBot = -2.40f;
+    const float rOuter = radius + 1.35f;
 
     // Top flat packed-snow circle
     uint32_t cIdx = static_cast<uint32_t>(verts.size());

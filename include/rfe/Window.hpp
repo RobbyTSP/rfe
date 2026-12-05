@@ -17,7 +17,7 @@ enum class Key : uint16_t {
     Unknown = 0,
     W, A, S, D,
     E, Q, F, G, H, K, L, M, N, P, T, V, C, B, R,
-    Space, LShift, Tab, Escape,
+    Space, LShift, LCtrl, Tab, Escape,
     LeftBracket, RightBracket,
     F3, F4, F5,
     Num1, Num2, Num3, Num4, Num5, Num6,

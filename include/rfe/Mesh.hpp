@@ -26,6 +26,7 @@ public:
     static Mesh createExpeditionTentShell(const VulkanContext& ctx, float radius = 2.65f, float height = 2.25f);
     static Mesh createExpeditionTentPoles(const VulkanContext& ctx, float radius = 2.65f, float height = 2.25f);
     static Mesh createExpeditionTentFlap(const VulkanContext& ctx, float radius = 2.65f, float height = 2.25f);
+    static Mesh createExpeditionTentRoll(const VulkanContext& ctx, float radius = 2.65f, float height = 2.25f);
     static Mesh createExpeditionTentFloor(const VulkanContext& ctx, float radius = 2.60f);
     // RFE 0.5.6: Cozy expedition tent interior furnishings (cot/pad, puffy down sleeping bag & pillow, gas stove + flame, backpack/O2/rope/ice-axe)
     static Mesh createExpeditionCot(const VulkanContext& ctx);
