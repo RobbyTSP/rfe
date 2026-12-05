@@ -1,8 +1,12 @@
-# RFE — Rocolly Foxy Engine (Beta 0.3.8)
+# RFE — Rocolly Foxy Engine (Beta 0.4)
 
-A lightweight, native **C++20 / Vulkan 1.4 / Slang (`slangc`) / SDL2** 3D game engine (`f64` precision) designed for massive 1:1 scale open-world terrain, 3D Perlin-Worley volumetric raymarched clouds, astronomically accurate J2000 universe, Ray-Cone Tracing, procedural 3D meshes, procedural audio, and high-performance rendering.
+A lightweight, native **C++20 / Vulkan 1.4 / Slang (`slangc`) / SDL2** 3D game engine (`f64` precision) designed for massive 1:1 scale open-world terrain, raymarched weather & storms, 3D Perlin-Worley volumetric clouds, astronomically accurate J2000 universe, Ray-Cone Tracing, procedural 3D meshes, procedural audio, and high-performance rendering.
 
-## Features (Beta 0.3.8)
+## Features (Beta 0.4)
+
+- **Raymarched Volumetric Weather (`rfe::WeatherSystem` + `shaders/rfe_weather.slang`)**:
+  - 7 dynamic weather states: **Clear, Rain, Rain+Snow (Sleet), Snowfall, Snowstorm, Blizzard, Thunderstorm**.
+  - 3D raymarched rain curtains, swirling snow/blizzard vortices, 3D forked lightning bolts, wet rock sheen, and procedural rain/blizzard/thunder audio.
 
 - **True 3D Volumetric Raymarched Clouds (`shaders/rfe_clouds.slang`)**:
   - 3D Cellular Worley + 3D Perlin FBM sculpting with edge erosion, 5-step exponential sun self-shadowing, Beer-Powder & dual-lobe Henyey-Greenstein scattering across Stratus, Cumulus, Cumulonimbus (anvil + lightning), and Cirrus.

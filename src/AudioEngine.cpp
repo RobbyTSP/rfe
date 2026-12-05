@@ -34,15 +34,19 @@ void AudioEngine::shutdown() {
     }
 }
 
-void AudioEngine::setState(float altitudeM, float speedMs, float oxygenPct, bool wingsuit) {
+void AudioEngine::setState(float altitudeM, float speedMs, float oxygenPct, bool wingsuit,
+                           float rainIntensity, float stormWindMs) {
     altitude_.store(altitudeM, std::memory_order_relaxed);
     speed_.store(speedMs, std::memory_order_relaxed);
     oxygen_.store(oxygenPct, std::memory_order_relaxed);
     wingsuit_.store(wingsuit, std::memory_order_relaxed);
+    rainIntensity_.store(rainIntensity, std::memory_order_relaxed);
+    stormWind_.store(stormWindMs, std::memory_order_relaxed);
 }
 
 void AudioEngine::triggerFootstep() { footstepEnv_.store(1.0f, std::memory_order_relaxed); }
 void AudioEngine::triggerIceAxe() { iceAxeEnv_.store(1.0f, std::memory_order_relaxed); }
+void AudioEngine::triggerThunder() { thunderEnv_.store(1.0f, std::memory_order_relaxed); }
 
 void AudioEngine::audioCallback(void* userdata, uint8_t* stream, int len) {
     auto* self = static_cast<AudioEngine*>(userdata);
@@ -54,8 +58,10 @@ void AudioEngine::generate(float* out, int frames) {
     float spd = speed_.load(std::memory_order_relaxed);
     float oxy = oxygen_.load(std::memory_order_relaxed);
     bool wing = wingsuit_.load(std::memory_order_relaxed);
+    float rain = rainIntensity_.load(std::memory_order_relaxed);
+    float stormW = stormWind_.load(std::memory_order_relaxed);
 
-    float altFactor = std::clamp((alt - 4500.0f) / 4500.0f, 0.1f, 1.0f);
+    float altFactor = std::clamp((alt - 4500.0f) / 4500.0f + (stormW / 45.0f), 0.1f, 1.8f);
     float speedFactor = std::clamp(spd / (wing ? 65.0f : 12.0f), 0.0f, 1.5f);
 
     float footEnv = footstepEnv_.exchange(0.0f, std::memory_order_relaxed);
@@ -65,6 +71,10 @@ void AudioEngine::generate(float* out, int frames) {
     float axeEnv = iceAxeEnv_.exchange(0.0f, std::memory_order_relaxed);
     static float sAxeEnv = 0.0f;
     if (axeEnv > 0.0f) { sAxeEnv = axeEnv; axePhase_ = 0.0f; }
+
+    float thEnv = thunderEnv_.exchange(0.0f, std::memory_order_relaxed);
+    static float sThunderEnv = 0.0f;
+    if (thEnv > 0.0f) sThunderEnv = thEnv;
 
     for (int i = 0; i < frames; ++i) {
         rng_ ^= rng_ << 13; rng_ ^= rng_ >> 17; rng_ ^= rng_ << 5;
@@ -106,8 +116,25 @@ void AudioEngine::generate(float* out, int frames) {
             heartSample = std::sin(heartPhase_ * kTwoPi * 48.0f) * (lub + dub) * intensity * 0.28f;
         }
 
-        out[i * 2 + 0] = std::clamp(windSample + footSample + axeSample + heartSample, -0.9f, 0.9f);
-        out[i * 2 + 1] = std::clamp(windSample * 0.96f + footSample + axeSample + heartSample, -0.9f, 0.9f);
+        // Rain patter (high-passed hiss + droplet pops)
+        float rainSample = 0.0f;
+        if (rain > 0.01f) {
+            lpRain_ += 0.25f * (noise - lpRain_);
+            float hpRain = noise - lpRain_;
+            float drop = ((rng_ & 0x3FFu) == 0u) ? 0.45f : 0.0f;
+            rainSample = (hpRain * 0.22f + drop) * std::min(rain, 1.4f);
+        }
+
+        // Rolling sub-bass thunderclap
+        float thunderSample = 0.0f;
+        if (sThunderEnv > 0.002f) {
+            lpThunder_ += 0.0065f * (noise - lpThunder_);
+            thunderSample = lpThunder_ * sThunderEnv * 1.85f;
+            sThunderEnv *= 0.999935f;
+        }
+
+        out[i * 2 + 0] = std::clamp(windSample + footSample + axeSample + heartSample + rainSample + thunderSample, -0.92f, 0.92f);
+        out[i * 2 + 1] = std::clamp(windSample * 0.96f + footSample + axeSample + heartSample + rainSample * 0.94f + thunderSample, -0.92f, 0.92f);
     }
 }
 

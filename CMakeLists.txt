@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(RocollyFoxyEngine VERSION 0.3.8.1 LANGUAGES CXX)
+project(RocollyFoxyEngine VERSION 0.4.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -28,7 +28,7 @@ function(rfe_compile_slang_shaders TARGET_NAME OUT_DIR)
             OUTPUT ${OUT_VERT} ${OUT_FRAG}
             COMMAND ${SLANGC_EXECUTABLE} ${SLANG_FILE} -I ${RFE_SHADER_INCLUDE_DIR} -target spirv -entry vertMain -o ${OUT_VERT}
             COMMAND ${SLANGC_EXECUTABLE} ${SLANG_FILE} -target spirv -I ${RFE_SHADER_INCLUDE_DIR} -entry fragMain -o ${OUT_FRAG}
-            DEPENDS ${SLANG_FILE} ${RFE_SHADER_INCLUDE_DIR}/rfe_raymarch.slang ${RFE_SHADER_INCLUDE_DIR}/rfe_clouds.slang ${RFE_SHADER_INCLUDE_DIR}/rfe_universe.slang
+            DEPENDS ${SLANG_FILE} ${RFE_SHADER_INCLUDE_DIR}/rfe_raymarch.slang ${RFE_SHADER_INCLUDE_DIR}/rfe_clouds.slang ${RFE_SHADER_INCLUDE_DIR}/rfe_universe.slang ${RFE_SHADER_INCLUDE_DIR}/rfe_weather.slang
             COMMENT "[RFE Slang] ${SHADER_NAME}.slang -> SPIR-V"
             VERBATIM
         )
@@ -43,6 +43,7 @@ add_library(rfe_engine STATIC
     src/Terrain.cpp
     src/Mesh.cpp
     src/CelestialSystem.cpp
+    src/WeatherSystem.cpp
     src/AudioEngine.cpp
     src/HudRenderer.cpp
 )
@@ -62,8 +63,8 @@ target_compile_definitions(rfe_engine PUBLIC
     GLM_FORCE_RADIANS
     GLM_FORCE_DEPTH_ZERO_TO_ONE
     RFE_VERSION_MAJOR=0
-    RFE_VERSION_MINOR=3
-    RFE_VERSION_PATCH=5
+    RFE_VERSION_MINOR=4
+    RFE_VERSION_PATCH=0
 )
 
 target_link_libraries(rfe_engine PUBLIC
