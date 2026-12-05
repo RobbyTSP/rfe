@@ -686,6 +686,48 @@ Mesh Mesh::createPrayerFlagLine(const VulkanContext& ctx, float span) {
     return m;
 }
 
+Mesh Mesh::createTentSnowPlatform(const VulkanContext& ctx, float radius) {
+    std::vector<MeshVertex> verts;
+    std::vector<uint32_t> indices;
+
+    // RFE 0.5.9: Level hand-shoveled 3D packed-snow terrace under each tent + sloped snow embankment
+    constexpr int kSides = 24;
+    const float yTop = 0.02f;
+    const float yBot = -1.25f;
+    const float rOuter = radius + 0.95f;
+
+    // Top flat packed-snow circle
+    uint32_t cIdx = static_cast<uint32_t>(verts.size());
+    verts.push_back({{0.0f, yTop, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.5f, 0.5f}});
+    for (int s = 0; s <= kSides; ++s) {
+        float th = (static_cast<float>(s) / kSides) * 2.0f * kPi;
+        float cx = std::cos(th), sz = std::sin(th);
+        verts.push_back({{cx * radius, yTop, sz * radius}, {0.0f, 1.0f, 0.0f}, {0.5f + cx * 0.5f, 0.5f + sz * 0.5f}});
+    }
+    for (int s = 0; s < kSides; ++s) {
+        indices.push_back(cIdx);
+        indices.push_back(cIdx + 1 + s + 1);
+        indices.push_back(cIdx + 1 + s);
+    }
+
+    // Sloped snowy embankment skirt anchoring the terrace cleanly into steep mountain slopes
+    for (int s = 0; s < kSides; ++s) {
+        float t0 = (static_cast<float>(s) / kSides) * 2.0f * kPi;
+        float t1 = (static_cast<float>(s + 1) / kSides) * 2.0f * kPi;
+        glm::vec3 top0(std::cos(t0) * radius, yTop, std::sin(t0) * radius);
+        glm::vec3 top1(std::cos(t1) * radius, yTop, std::sin(t1) * radius);
+        glm::vec3 bot0(std::cos(t0) * rOuter, yBot, std::sin(t0) * rOuter);
+        glm::vec3 bot1(std::cos(t1) * rOuter, yBot, std::sin(t1) * rOuter);
+        float u0 = static_cast<float>(s) / kSides * 4.0f;
+        float u1 = static_cast<float>(s + 1) / kSides * 4.0f;
+        addQuad(verts, indices, bot0, top0, top1, bot1, {u0, 0.0f}, {u0, 1.0f}, {u1, 1.0f}, {u1, 0.0f}, false);
+    }
+
+    Mesh m;
+    m.upload(ctx, verts, indices);
+    return m;
+}
+
 Mesh Mesh::createFlagPole(const VulkanContext& ctx, float height) {
     std::vector<MeshVertex> verts;
     std::vector<uint32_t> indices;

@@ -37,6 +37,7 @@ public:
     // RFE 0.5.8: Base Camp village props (expedition supply crates & Tibetan prayer flag lines)
     static Mesh createSupplyCrate(const VulkanContext& ctx);
     static Mesh createPrayerFlagLine(const VulkanContext& ctx, float span = 8.5f);
+    static Mesh createTentSnowPlatform(const VulkanContext& ctx, float radius = 3.35f);
     static Mesh createFlagPole(const VulkanContext& ctx, float height = 2.6f);
     static Mesh createRockBoulder(const VulkanContext& ctx, float radius = 1.2f, uint32_t seed = 42);
 
