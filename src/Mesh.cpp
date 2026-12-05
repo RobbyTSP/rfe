@@ -87,6 +87,293 @@ Mesh Mesh::createGeodesicDomeTent(const VulkanContext& ctx, float radius, float 
     return m;
 }
 
+namespace {
+
+void addQuad(std::vector<MeshVertex>& verts, std::vector<uint32_t>& indices,
+             const glm::vec3& p0, const glm::vec3& p1, const glm::vec3& p2, const glm::vec3& p3,
+             const glm::vec2& uv0, const glm::vec2& uv1, const glm::vec2& uv2, const glm::vec2& uv3,
+             bool flipWinding = false) {
+    glm::vec3 n = glm::cross(p1 - p0, p2 - p0);
+    if (glm::length(n) > 1e-6f) n = glm::normalize(n);
+    else n = {0.0f, 1.0f, 0.0f};
+    if (flipWinding) n = -n;
+    uint32_t base = static_cast<uint32_t>(verts.size());
+    verts.push_back({p0, n, uv0});
+    verts.push_back({p1, n, uv1});
+    verts.push_back({p2, n, uv2});
+    verts.push_back({p3, n, uv3});
+    if (!flipWinding) {
+        indices.push_back(base + 0); indices.push_back(base + 1); indices.push_back(base + 2);
+        indices.push_back(base + 0); indices.push_back(base + 2); indices.push_back(base + 3);
+    } else {
+        indices.push_back(base + 0); indices.push_back(base + 2); indices.push_back(base + 1);
+        indices.push_back(base + 0); indices.push_back(base + 3); indices.push_back(base + 2);
+    }
+}
+
+void addTubeSegment(std::vector<MeshVertex>& verts, std::vector<uint32_t>& indices,
+                    const glm::vec3& a, const glm::vec3& b, float rad, int sides = 6) {
+    glm::vec3 dir = b - a;
+    float len = glm::length(dir);
+    if (len < 1e-5f) return;
+    dir /= len;
+    glm::vec3 ref = (std::abs(dir.y) < 0.9f) ? glm::vec3(0.0f, 1.0f, 0.0f) : glm::vec3(1.0f, 0.0f, 0.0f);
+    glm::vec3 u = glm::normalize(glm::cross(dir, ref));
+    glm::vec3 v = glm::cross(dir, u);
+    uint32_t base = static_cast<uint32_t>(verts.size());
+    for (int i = 0; i <= sides; ++i) {
+        float ang = (static_cast<float>(i) / sides) * 2.0f * kPi;
+        glm::vec3 n = u * std::cos(ang) + v * std::sin(ang);
+        verts.push_back({a + n * rad, n, {static_cast<float>(i) / sides, 0.0f}});
+        verts.push_back({b + n * rad, n, {static_cast<float>(i) / sides, 1.0f}});
+    }
+    for (int i = 0; i < sides; ++i) {
+        uint32_t b0 = base + i * 2;
+        uint32_t t0 = b0 + 1;
+        uint32_t b1 = b0 + 2;
+        uint32_t t1 = b0 + 3;
+        indices.push_back(b0); indices.push_back(b1); indices.push_back(t0);
+        indices.push_back(b1); indices.push_back(t1); indices.push_back(t0);
+    }
+}
+
+// Shared doorway constants for shell, poles, and hinged door flap
+constexpr int kTentRings = 12;
+constexpr int kTentSectors = 24;
+constexpr int kDoorSecMin = 5;  // theta = 75 deg .. 105 deg around +Z (s = 6 is +Z)
+constexpr int kDoorSecMax = 6;  // 2 sectors wide (~1.38m clear width at base)
+constexpr int kDoorMaxRing = 8; // ~1.95m clear arch height
+
+} // namespace
+
+Mesh Mesh::createExpeditionTentShell(const VulkanContext& ctx, float radius, float height) {
+    std::vector<MeshVertex> verts;
+    std::vector<uint32_t> indices;
+
+    auto domePt = [&](int r, int s, float rad, float hgt) -> glm::vec3 {
+        float v = static_cast<float>(r) / kTentRings;
+        float phi = v * (kPi * 0.5f);
+        float y = std::sin(phi) * hgt;
+        float ringR = std::cos(phi) * rad;
+        float theta = (static_cast<float>(s) / kTentSectors) * 2.0f * kPi;
+        return {std::cos(theta) * ringR, y, std::sin(theta) * ringR};
+    };
+
+    const float wallThick = 0.055f;
+    const float inR = radius - wallThick;
+    const float inH = height - wallThick;
+
+    // 1. Main geodesic double-walled dome (with open walk-in doorway facing +Z)
+    for (int r = 0; r < kTentRings; ++r) {
+        float v0 = static_cast<float>(r) / kTentRings;
+        float v1 = static_cast<float>(r + 1) / kTentRings;
+        for (int s = 0; s < kTentSectors; ++s) {
+            if (s >= kDoorSecMin && s <= kDoorSecMax && r < kDoorMaxRing) continue;
+            float u0 = static_cast<float>(s) / kTentSectors * 6.0f;
+            float u1 = static_cast<float>(s + 1) / kTentSectors * 6.0f;
+
+            // Outer ripstop shell (uv.y in [0..1])
+            glm::vec3 o00 = domePt(r, s, radius, height);
+            glm::vec3 o10 = domePt(r, s + 1, radius, height);
+            glm::vec3 o11 = domePt(r + 1, s + 1, radius, height);
+            glm::vec3 o01 = domePt(r + 1, s, radius, height);
+            addQuad(verts, indices, o00, o01, o11, o10, {u0, v0}, {u0, v1}, {u1, v1}, {u1, v0}, false);
+
+            // Cozy warm inner lining (uv.y in [2..3], inward-facing winding)
+            glm::vec3 i00 = domePt(r, s, inR, inH);
+            glm::vec3 i10 = domePt(r, s + 1, inR, inH);
+            glm::vec3 i11 = domePt(r + 1, s + 1, inR, inH);
+            glm::vec3 i01 = domePt(r + 1, s, inR, inH);
+            addQuad(verts, indices, i00, i01, i11, i10, {u0, 2.0f + v0}, {u0, 2.0f + v1}, {u1, 2.0f + v1}, {u1, 2.0f + v0}, true);
+        }
+    }
+
+    // 2. Protruding arched entrance vestibule (+Z tunnel)
+    const float vestDepth = 0.62f;
+    const float doorHalfW = std::cos(static_cast<float>(kDoorSecMin) / kTentSectors * 2.0f * kPi) * radius;
+    const float vestZ = radius + vestDepth;
+    const float doorArchH = std::sin(static_cast<float>(kDoorMaxRing) / kTentRings * (kPi * 0.5f)) * height;
+
+    for (int side = 0; side < 2; ++side) {
+        int sec = (side == 0) ? kDoorSecMin : (kDoorSecMax + 1);
+        float xFront = (side == 0) ? doorHalfW : -doorHalfW;
+        bool flipOut = (side == 1);
+        for (int r = 0; r < kDoorMaxRing; ++r) {
+            float v0 = static_cast<float>(r) / kTentRings;
+            float v1 = static_cast<float>(r + 1) / kTentRings;
+            float frac0 = static_cast<float>(r) / kDoorMaxRing;
+            float frac1 = static_cast<float>(r + 1) / kDoorMaxRing;
+            float xF0 = xFront * std::cos(frac0 * kPi * 0.42f);
+            float xF1 = xFront * std::cos(frac1 * kPi * 0.42f);
+            float yF0 = std::sin(frac0 * kPi * 0.5f) * doorArchH;
+            float yF1 = std::sin(frac1 * kPi * 0.5f) * doorArchH;
+
+            glm::vec3 b0 = domePt(r, sec, radius, height);
+            glm::vec3 b1 = domePt(r + 1, sec, radius, height);
+            glm::vec3 f0(xF0, yF0, vestZ);
+            glm::vec3 f1(xF1, yF1, vestZ);
+            addQuad(verts, indices, b0, b1, f1, f0, {0.0f, v0}, {0.0f, v1}, {0.45f, v1}, {0.45f, v0}, flipOut);
+
+            glm::vec3 ib0 = domePt(r, sec, inR, inH);
+            glm::vec3 ib1 = domePt(r + 1, sec, inR, inH);
+            float inXShift = (side == 0) ? -wallThick : wallThick;
+            glm::vec3 if0(xF0 + inXShift, yF0, vestZ - 0.02f);
+            glm::vec3 if1(xF1 + inXShift, yF1, vestZ - 0.02f);
+            addQuad(verts, indices, ib0, ib1, if1, if0, {0.0f, 2.0f + v0}, {0.0f, 2.0f + v1}, {0.45f, 2.0f + v1}, {0.45f, 2.0f + v0}, !flipOut);
+        }
+    }
+
+    // Vestibule roof hood connecting dome top of door to front vestibule arch
+    {
+        glm::vec3 dL = domePt(kDoorMaxRing, kDoorSecMin, radius, height);
+        glm::vec3 dM = domePt(kDoorMaxRing, kDoorSecMin + 1, radius, height);
+        glm::vec3 dR = domePt(kDoorMaxRing, kDoorSecMax + 1, radius, height);
+        float topX = doorHalfW * std::cos(kPi * 0.42f);
+        glm::vec3 fL(topX, doorArchH, vestZ);
+        glm::vec3 fM(0.0f, doorArchH + 0.08f, vestZ);
+        glm::vec3 fR(-topX, doorArchH, vestZ);
+        addQuad(verts, indices, dL, fL, fM, dM, {0.0f, 0.72f}, {0.0f, 0.90f}, {0.5f, 0.90f}, {0.5f, 0.72f}, false);
+        addQuad(verts, indices, dM, fM, fR, dR, {0.5f, 0.72f}, {0.5f, 0.90f}, {1.0f, 0.90f}, {1.0f, 0.72f}, false);
+        glm::vec3 off(0.0f, -wallThick, 0.0f);
+        addQuad(verts, indices, dL + off, fL + off, fM + off, dM + off, {0.0f, 2.72f}, {0.0f, 2.90f}, {0.5f, 2.90f}, {0.5f, 2.72f}, true);
+        addQuad(verts, indices, dM + off, fM + off, fR + off, dR + off, {0.5f, 2.72f}, {0.5f, 2.90f}, {1.0f, 2.90f}, {1.0f, 2.72f}, true);
+    }
+
+    // 3. Flared waterproof snow skirt around outer base
+    for (int s = 0; s < kTentSectors; ++s) {
+        if (s >= kDoorSecMin && s <= kDoorSecMax) continue;
+        float t0 = (static_cast<float>(s) / kTentSectors) * 2.0f * kPi;
+        float t1 = (static_cast<float>(s + 1) / kTentSectors) * 2.0f * kPi;
+        glm::vec3 top0(std::cos(t0) * radius, 0.08f, std::sin(t0) * radius);
+        glm::vec3 top1(std::cos(t1) * radius, 0.08f, std::sin(t1) * radius);
+        glm::vec3 bot0(std::cos(t0) * (radius + 0.30f), -0.18f, std::sin(t0) * (radius + 0.30f));
+        glm::vec3 bot1(std::cos(t1) * (radius + 0.30f), -0.18f, std::sin(t1) * (radius + 0.30f));
+        addQuad(verts, indices, bot0, top0, top1, bot1, {0.0f, 0.01f}, {0.0f, 0.04f}, {0.5f, 0.04f}, {0.5f, 0.01f}, false);
+    }
+
+    Mesh m;
+    m.upload(ctx, verts, indices);
+    return m;
+}
+
+Mesh Mesh::createExpeditionTentPoles(const VulkanContext& ctx, float radius, float height) {
+    std::vector<MeshVertex> verts;
+    std::vector<uint32_t> indices;
+
+    const float poleR = radius + 0.032f;
+    const float poleH = height + 0.032f;
+
+    // 1. Three crossing geodesic aluminum arches (0, 60, 120 deg)
+    const float archAngles[3] = {0.0f, kPi / 3.0f, 2.0f * kPi / 3.0f};
+    constexpr int kSegs = 20;
+    for (float ang : archAngles) {
+        float ca = std::cos(ang), sa = std::sin(ang);
+        for (int i = 0; i < kSegs; ++i) {
+            float t0 = static_cast<float>(i) / kSegs * kPi;
+            float t1 = static_cast<float>(i + 1) / kSegs * kPi;
+            glm::vec3 p0(ca * std::cos(t0) * poleR, std::sin(t0) * poleH, sa * std::cos(t0) * poleR);
+            glm::vec3 p1(ca * std::cos(t1) * poleR, std::sin(t1) * poleH, sa * std::cos(t1) * poleR);
+            addTubeSegment(verts, indices, p0, p1, 0.024f, 6);
+        }
+    }
+
+    // 2. Vestibule front arch pole framing the entrance
+    const float vestZ = radius + 0.63f;
+    const float doorHalfW = std::cos(static_cast<float>(kDoorSecMin) / kTentSectors * 2.0f * kPi) * radius;
+    const float doorArchH = std::sin(static_cast<float>(kDoorMaxRing) / kTentRings * (kPi * 0.5f)) * height;
+    constexpr int kArchSegs = 12;
+    for (int i = 0; i < kArchSegs; ++i) {
+        float a0 = static_cast<float>(i) / kArchSegs * kPi;
+        float a1 = static_cast<float>(i + 1) / kArchSegs * kPi;
+        glm::vec3 p0(std::cos(a0) * doorHalfW, std::sin(a0) * (doorArchH + 0.05f), vestZ);
+        glm::vec3 p1(std::cos(a1) * doorHalfW, std::sin(a1) * (doorArchH + 0.05f), vestZ);
+        addTubeSegment(verts, indices, p0, p1, 0.022f, 6);
+    }
+
+    // 3. Four taut storm guy-lines anchored to snow stakes around the tent
+    const float guyAngles[4] = {0.22f * kPi, 0.78f * kPi, 1.25f * kPi, 1.75f * kPi};
+    for (float ga : guyAngles) {
+        float cg = std::cos(ga), sg = std::sin(ga);
+        glm::vec3 attach(cg * (radius * 0.76f), height * 0.52f, sg * (radius * 0.76f));
+        glm::vec3 stakeTop(cg * (radius + 1.35f), 0.14f, sg * (radius + 1.35f));
+        glm::vec3 stakeBot(cg * (radius + 1.42f), -0.35f, sg * (radius + 1.42f));
+        addTubeSegment(verts, indices, attach, stakeTop, 0.008f, 4);
+        addTubeSegment(verts, indices, stakeTop, stakeBot, 0.022f, 5);
+    }
+
+    Mesh m;
+    m.upload(ctx, verts, indices);
+    return m;
+}
+
+Mesh Mesh::createExpeditionTentFlap(const VulkanContext& ctx, float radius, float height) {
+    std::vector<MeshVertex> verts;
+    std::vector<uint32_t> indices;
+
+    // Local hinge space: origin (0,0,0) = left door hinge edge (x = +doorHalfW in tent space)
+    const float doorHalfW = std::cos(static_cast<float>(kDoorSecMin) / kTentSectors * 2.0f * kPi) * radius;
+    const float doorArchH = std::sin(static_cast<float>(kDoorMaxRing) / kTentRings * (kPi * 0.5f)) * height;
+
+    constexpr int kRows = 8;
+    for (int r = 0; r < kRows; ++r) {
+        float f0 = static_cast<float>(r) / kRows;
+        float f1 = static_cast<float>(r + 1) / kRows;
+        float y0 = std::sin(f0 * kPi * 0.5f) * doorArchH;
+        float y1 = std::sin(f1 * kPi * 0.5f) * doorArchH;
+        float half0 = doorHalfW * std::cos(f0 * kPi * 0.42f);
+        float half1 = doorHalfW * std::cos(f1 * kPi * 0.42f);
+        float xL0 = -(doorHalfW - half0), xR0 = -(doorHalfW + half0);
+        float xL1 = -(doorHalfW - half1), xR1 = -(doorHalfW + half1);
+        float v0 = f0 * 0.72f;
+        float v1 = f1 * 0.72f;
+
+        // Outer face (+Z) with zipper seam along u=0.96
+        addQuad(verts, indices,
+                {xL0, y0, 0.015f}, {xL1, y1, 0.015f}, {xR1, y1, 0.015f}, {xR0, y0, 0.015f},
+                {0.02f, v0}, {0.02f, v1}, {0.98f, v1}, {0.98f, v0}, false);
+        // Inner face (-Z) with warm cream inner lining (uv.y in [2..3])
+        addQuad(verts, indices,
+                {xL0, y0, -0.015f}, {xL1, y1, -0.015f}, {xR1, y1, -0.015f}, {xR0, y0, -0.015f},
+                {0.02f, 2.0f + v0}, {0.02f, 2.0f + v1}, {0.98f, 2.0f + v1}, {0.98f, 2.0f + v0}, true);
+    }
+
+    Mesh m;
+    m.upload(ctx, verts, indices);
+    return m;
+}
+
+Mesh Mesh::createExpeditionTentFloor(const VulkanContext& ctx, float radius) {
+    std::vector<MeshVertex> verts;
+    std::vector<uint32_t> indices;
+
+    const float yFloor = 0.05f;
+    uint32_t centerIdx = static_cast<uint32_t>(verts.size());
+    verts.push_back({{0.0f, yFloor, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.5f, 0.5f}});
+    for (int s = 0; s <= kTentSectors; ++s) {
+        float th = (static_cast<float>(s) / kTentSectors) * 2.0f * kPi;
+        float cx = std::cos(th), sz = std::sin(th);
+        verts.push_back({{cx * radius, yFloor, sz * radius}, {0.0f, 1.0f, 0.0f}, {0.5f + cx * 0.5f, 0.5f + sz * 0.5f}});
+    }
+    for (int s = 0; s < kTentSectors; ++s) {
+        indices.push_back(centerIdx);
+        indices.push_back(centerIdx + 1 + s + 1);
+        indices.push_back(centerIdx + 1 + s);
+    }
+
+    // Vestibule welcome floor extension (+Z)
+    const float doorHalfW = std::cos(static_cast<float>(kDoorSecMin) / kTentSectors * 2.0f * kPi) * radius;
+    addQuad(verts, indices,
+            {-doorHalfW, yFloor, radius * 0.85f},
+            {doorHalfW,  yFloor, radius * 0.85f},
+            {doorHalfW,  yFloor, radius + 0.58f},
+            {-doorHalfW, yFloor, radius + 0.58f},
+            {0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 0.4f}, {0.0f, 0.4f}, true);
+
+    Mesh m;
+    m.upload(ctx, verts, indices);
+    return m;
+}
+
 Mesh Mesh::createFlagPole(const VulkanContext& ctx, float height) {
     std::vector<MeshVertex> verts;
     std::vector<uint32_t> indices;

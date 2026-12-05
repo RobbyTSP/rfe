@@ -398,6 +398,25 @@ std::vector<int16_t> synthRadioClick(uint32_t seed) {
     return toPcm16(buf);
 }
 
+// RFE 0.5.5: Crisp metallic tent entrance zipper zip + nylon fabric rustle ([E] at tent door)
+std::vector<int16_t> synthTentZipper(uint32_t seed) {
+    const int n = static_cast<int>(kSampleRate * 0.48f);
+    std::vector<float> buf(n, 0.0f);
+    float lp = 0.0f;
+    for (int i = 0; i < n; ++i) {
+        float t = static_cast<float>(i) / static_cast<float>(kSampleRate);
+        float nz = xorshiftNoise(seed);
+        lp += 0.35f * (nz - lp);
+        // Rapid rising zipper-tooth modulation (75 Hz -> 145 Hz) + crisp metallic resonance
+        float toothRate = 75.0f + 140.0f * (t / 0.48f);
+        float teeth = 0.5f + 0.5f * std::sin(kTwoPi * toothRate * t);
+        float env = std::min(1.0f, t / 0.04f) * std::min(1.0f, (0.48f - t) / 0.08f);
+        float metal = std::sin(kTwoPi * 3150.0f * t) * 0.18f + (nz - lp) * 0.72f;
+        buf[i] = std::clamp(metal * teeth * env * 0.85f, -0.95f, 0.95f);
+    }
+    return toPcm16(buf);
+}
+
 } // namespace
 
 AudioEngine::~AudioEngine() { shutdown(); }
@@ -470,6 +489,7 @@ bool AudioEngine::init() {
     bufGlacierCrack_ = createMonoBuffer(synthGlacierCrack(0x88442211u), kSampleRate);
     bufAvalanche_    = createMonoBuffer(synthAvalanche(0x55AA33CCu), kSampleRate);
     bufRadioClick_   = createMonoBuffer(synthRadioClick(0x10203040u), kSampleRate);
+    bufTentZipper_   = createMonoBuffer(synthTentZipper(0x55117733u), kSampleRate);
     bufO2Mask_       = createMonoBuffer(synthO2Mask(0x42424242u), kSampleRate);
     bufThermos_      = createMonoBuffer(synthThermos(0x77777777u), kSampleRate);
 
@@ -614,14 +634,14 @@ void AudioEngine::shutdown() {
     ALuint bufs[] = {
         bufWindLow_, bufWindHowl_, bufRain_, bufTentFlap_, bufCampBeacon_, bufHeartbeat_, bufBreath_,
         bufFootstep_, bufFootstepIce_, bufFootstepRock_, bufIceAxe_, bufThunder_,
-        bufGlacierCrack_, bufAvalanche_, bufRadioClick_, bufO2Mask_, bufThermos_
+        bufGlacierCrack_, bufAvalanche_, bufRadioClick_, bufTentZipper_, bufO2Mask_, bufThermos_
     };
     for (ALuint b : bufs) {
         if (b) alDeleteBuffers(1, &b);
     }
     bufWindLow_ = bufWindHowl_ = bufRain_ = bufTentFlap_ = bufCampBeacon_ = bufHeartbeat_ = bufBreath_ = 0;
     bufFootstep_ = bufFootstepIce_ = bufFootstepRock_ = bufIceAxe_ = bufThunder_ = 0;
-    bufGlacierCrack_ = bufAvalanche_ = bufRadioClick_ = bufO2Mask_ = bufThermos_ = 0;
+    bufGlacierCrack_ = bufAvalanche_ = bufRadioClick_ = bufTentZipper_ = bufO2Mask_ = bufThermos_ = 0;
 
     alcMakeContextCurrent(nullptr);
     if (context_) {
@@ -989,6 +1009,15 @@ void AudioEngine::triggerRadioClick() {
     alSourcePlay(srcGear_);
 }
 
+void AudioEngine::triggerTentZipper() {
+    if (!initialized_ || !srcGear_ || !bufTentZipper_) return;
+    alSourceStop(srcGear_);
+    alSourcei(srcGear_, AL_BUFFER, static_cast<ALint>(bufTentZipper_));
+    alSourcef(srcGear_, AL_GAIN, 0.72f);
+    alSourcef(srcGear_, AL_PITCH, 0.94f + nextRandF() * 0.12f);
+    alSourcePlay(srcGear_);
+}
+
 void AudioEngine::triggerFootstep() {
     triggerFootstepAt(listenerPos_ + glm::vec3(0.0f, -1.6f, 0.0f));
 }
@@ -999,6 +1028,25 @@ void AudioEngine::triggerIceAxe() {
 
 void AudioEngine::triggerThunder() {
     triggerThunderAt(listenerPos_ + glm::vec3(120.0f, 80.0f, 60.0f));
+}
+
+// RFE 0.5.5: Crisp metallic tent entrance zipper zip + nylon fabric rustle ([E] at tent door)
+std::vector<int16_t> synthTentZipper(uint32_t seed) {
+    const int n = static_cast<int>(kSampleRate * 0.48f);
+    std::vector<float> buf(n, 0.0f);
+    float lp = 0.0f;
+    for (int i = 0; i < n; ++i) {
+        float t = static_cast<float>(i) / static_cast<float>(kSampleRate);
+        float nz = xorshiftNoise(seed);
+        lp += 0.35f * (nz - lp);
+        // Rapid rising zipper-tooth modulation (75 Hz -> 145 Hz) + crisp metallic resonance
+        float toothRate = 75.0f + 140.0f * (t / 0.48f);
+        float teeth = 0.5f + 0.5f * std::sin(kTwoPi * toothRate * t);
+        float env = std::min(1.0f, t / 0.04f) * std::min(1.0f, (0.48f - t) / 0.08f);
+        float metal = std::sin(kTwoPi * 3150.0f * t) * 0.18f + (nz - lp) * 0.72f;
+        buf[i] = std::clamp(metal * teeth * env * 0.85f, -0.95f, 0.95f);
+    }
+    return toPcm16(buf);
 }
 
 } // namespace rfe

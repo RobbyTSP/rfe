@@ -22,6 +22,11 @@ public:
     void draw(VkCommandBuffer cmd) const;
 
     static Mesh createGeodesicDomeTent(const VulkanContext& ctx, float radius = 2.4f, float height = 1.9f);
+    // RFE 0.5.5: Detailed enterable 3D expedition tent (double-walled shell + vestibule, poles/guy-lines, hinged flap, insulated floor)
+    static Mesh createExpeditionTentShell(const VulkanContext& ctx, float radius = 2.65f, float height = 2.25f);
+    static Mesh createExpeditionTentPoles(const VulkanContext& ctx, float radius = 2.65f, float height = 2.25f);
+    static Mesh createExpeditionTentFlap(const VulkanContext& ctx, float radius = 2.65f, float height = 2.25f);
+    static Mesh createExpeditionTentFloor(const VulkanContext& ctx, float radius = 2.60f);
     static Mesh createFlagPole(const VulkanContext& ctx, float height = 2.6f);
     static Mesh createRockBoulder(const VulkanContext& ctx, float radius = 1.2f, uint32_t seed = 42);
 

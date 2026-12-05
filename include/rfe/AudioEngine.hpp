@@ -55,6 +55,7 @@ public:
     void triggerGlacierCrackAt(const glm::vec3& worldPos);
     void triggerAvalancheAt(const glm::vec3& worldPos);
     void triggerRadioClick();
+    void triggerTentZipper();
     void triggerO2Mask();
     void triggerThermos();
 
@@ -117,6 +118,7 @@ private:
     uint32_t bufGlacierCrack_ = 0;
     uint32_t bufAvalanche_ = 0;
     uint32_t bufRadioClick_ = 0;
+    uint32_t bufTentZipper_ = 0;
     uint32_t bufO2Mask_ = 0;
     uint32_t bufThermos_ = 0;
 
