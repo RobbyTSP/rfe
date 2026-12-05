@@ -24,9 +24,16 @@ void computeFlatNormals(std::vector<MeshVertex>& verts, const std::vector<uint32
 } // namespace
 
 bool Mesh::upload(const VulkanContext& ctx, const std::vector<MeshVertex>& verts, const std::vector<uint32_t>& indices) {
+    if (verts.empty() || indices.empty()) return false;
+    destroy(ctx);
+    if (!ctx.uploadDeviceBuffer(verts.data(), verts.size() * sizeof(MeshVertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, vbo_)) {
+        return false;
+    }
+    if (!ctx.uploadDeviceBuffer(indices.data(), indices.size() * sizeof(uint32_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT, ebo_)) {
+        ctx.destroyBuffer(vbo_);
+        return false;
+    }
     indexCount_ = static_cast<uint32_t>(indices.size());
-    if (!ctx.uploadDeviceBuffer(verts.data(), verts.size() * sizeof(MeshVertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, vbo_)) return false;
-    if (!ctx.uploadDeviceBuffer(indices.data(), indices.size() * sizeof(uint32_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT, ebo_)) return false;
     return true;
 }
 

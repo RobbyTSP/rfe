@@ -1,9 +1,12 @@
 module rfe_raymarch;
 
+// Bit-exact integer 2D hash (zero GPU FMA rounding discontinuities)
 public float rfeHash12(float2 p) {
-    float3 p3 = frac(float3(p.xyx) * 0.1031);
-    p3 += dot(p3, p3.yzx + 33.33);
-    return frac((p3.x + p3.y) * p3.z);
+    int2 ip = int2(floor(p));
+    uint h = uint(ip.x) * 374761393u + uint(ip.y) * 668265263u;
+    h = (h ^ (h >> 13u)) * 1274126177u;
+    h = h ^ (h >> 16u);
+    return float(h & 0x00FFFFFFu) * (1.0 / 16777216.0);
 }
 
 public float rfeSampleDem(Sampler2D heightmap, float2 xz, float2 originNorm, float worldSize, float minElev, float elevSpan) {

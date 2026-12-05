@@ -12,18 +12,11 @@ glm::dvec3 equatorialToWorld(double raHours, double decDeg, double lstHours, dou
     double decRad = decDeg * kDeg2Rad;
     double latRad = latDeg * kDeg2Rad;
 
-    double sinAlt = std::sin(decRad) * std::sin(latRad) + std::cos(decRad) * std::cos(latRad) * std::cos(haRad);
-    double alt = std::asin(std::clamp(sinAlt, -1.0, 1.0));
-    double cosAlt = std::cos(alt);
-
-    double sinAz = -std::cos(decRad) * std::sin(haRad) / std::max(cosAlt, 1e-9);
-    double cosAz = (std::sin(decRad) - std::sin(latRad) * sinAlt) / std::max(std::cos(latRad) * cosAlt, 1e-9);
-
-    return glm::normalize(glm::dvec3(
-        cosAlt * sinAz,
-        sinAlt,
-        -cosAlt * cosAz
-    ));
+    // Singularity-free direct equatorial -> local horizontal (East, Up, South) transform (works at lat=±90 deg!)
+    double east  = -std::cos(decRad) * std::sin(haRad);
+    double up    =  std::sin(decRad) * std::sin(latRad) + std::cos(decRad) * std::cos(latRad) * std::cos(haRad);
+    double north =  std::sin(decRad) * std::cos(latRad) - std::cos(decRad) * std::sin(latRad) * std::cos(haRad);
+    return glm::normalize(glm::dvec3(east, up, -north));
 }
 } // namespace
 

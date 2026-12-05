@@ -47,7 +47,8 @@ bool HudRenderer::init(const VulkanContext& ctx, const Texture2D& minimapTex, co
     }
 
     stbtt_fontinfo font{};
-    if (!stbtt_InitFont(&font, ttfData.data(), stbtt_GetFontOffsetForIndex(ttfData.data(), 0))) {
+    int fontOffset = stbtt_GetFontOffsetForIndex(ttfData.data(), 0);
+    if (fontOffset < 0 || !stbtt_InitFont(&font, ttfData.data(), fontOffset)) {
         std::cerr << "[RFE HUD] stbtt_InitFont failed\n";
         return false;
     }
@@ -73,11 +74,15 @@ bool HudRenderer::init(const VulkanContext& ctx, const Texture2D& minimapTex, co
 
         int bw = 0, bh = 0, xoff = 0, yoff = 0;
         unsigned char* bmp = stbtt_GetCodepointBitmap(&font, scale, scale, ch, &bw, &bh, &xoff, &yoff);
-        int cellW = std::max(advPx, std::max(1, xoff + bw));
+        int cellW = std::max(advPx, std::max(1, std::max(0, xoff) + bw));
 
         if (penX + cellW + 2 >= kAtlasW) {
             penX = 2;
             penY += cellH + 2;
+        }
+        if (penY + cellH >= kAtlasH) {
+            if (bmp) stbtt_FreeBitmap(bmp, nullptr);
+            break;
         }
 
         if (bmp) {
@@ -110,7 +115,7 @@ bool HudRenderer::init(const VulkanContext& ctx, const Texture2D& minimapTex, co
         penX += cellW + 2;
     }
 
-    ctx.createTexture2D(kAtlasW, kAtlasH, atlas.data(), fontAtlas_);
+    if (!ctx.createTexture2D(kAtlasW, kAtlasH, atlas.data(), fontAtlas_)) return false;
 
     // Unit quad VBO (vertices 0..5) + 95 ASCII glyph quads (vertices 6..)
     std::vector<float> verts = {
@@ -175,11 +180,15 @@ bool HudRenderer::init(const VulkanContext& ctx, const Texture2D& minimapTex, co
     plci.pSetLayouts = &descLayout_;
     plci.pushConstantRangeCount = 1;
     plci.pPushConstantRanges = &pcr;
-    vkCreatePipelineLayout(ctx.device(), &plci, nullptr, &pipeLayout_);
+    if (vkCreatePipelineLayout(ctx.device(), &plci, nullptr, &pipeLayout_) != VK_SUCCESS) return false;
 
     VkShaderModule vs = ctx.loadShaderModule(shaderDir + "/hud_vert.spv");
     VkShaderModule fs = ctx.loadShaderModule(shaderDir + "/hud_frag.spv");
-    if (!vs || !fs) return false;
+    if (!vs || !fs) {
+        if (vs) vkDestroyShaderModule(ctx.device(), vs, nullptr);
+        if (fs) vkDestroyShaderModule(ctx.device(), fs, nullptr);
+        return false;
+    }
 
     VkPipelineShaderStageCreateInfo stages[2]{};
     stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
@@ -261,14 +270,17 @@ bool HudRenderer::init(const VulkanContext& ctx, const Texture2D& minimapTex, co
 }
 
 void HudRenderer::destroy(const VulkanContext& ctx) {
-    if (pipeline_) vkDestroyPipeline(ctx.device(), pipeline_, nullptr);
-    if (pipeLayout_) vkDestroyPipelineLayout(ctx.device(), pipeLayout_, nullptr);
-    if (descLayout_) vkDestroyDescriptorSetLayout(ctx.device(), descLayout_, nullptr);
+    if (pipeline_) { vkDestroyPipeline(ctx.device(), pipeline_, nullptr); pipeline_ = VK_NULL_HANDLE; }
+    if (pipeLayout_) { vkDestroyPipelineLayout(ctx.device(), pipeLayout_, nullptr); pipeLayout_ = VK_NULL_HANDLE; }
+    if (fontDescSet_) { vkFreeDescriptorSets(ctx.device(), ctx.descriptorPool(), 1, &fontDescSet_); fontDescSet_ = VK_NULL_HANDLE; }
+    if (minimapDescSet_) { vkFreeDescriptorSets(ctx.device(), ctx.descriptorPool(), 1, &minimapDescSet_); minimapDescSet_ = VK_NULL_HANDLE; }
+    if (descLayout_) { vkDestroyDescriptorSetLayout(ctx.device(), descLayout_, nullptr); descLayout_ = VK_NULL_HANDLE; }
     ctx.destroyBuffer(quadVbo_);
     ctx.destroyTexture2D(fontAtlas_);
 }
 
 void HudRenderer::begin(uint32_t screenW, uint32_t screenH) {
+    if (screenW == 0 || screenH == 0) return;
     ortho_ = glm::ortho(0.0f, static_cast<float>(screenW), static_cast<float>(screenH), 0.0f);
 }
 

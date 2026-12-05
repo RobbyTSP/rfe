@@ -96,9 +96,11 @@ bool Window::init(const std::string& title, uint32_t width, uint32_t height) {
     // Create 1x1 invisible cursor for captured FPS mouse mode
     char zero = 0;
     Pixmap blank = XCreateBitmapFromData(display_, window_, &zero, 1, 1);
-    XColor dummy{};
-    hiddenCursor_ = XCreatePixmapCursor(display_, blank, blank, &dummy, &dummy, 0, 0);
-    XFreePixmap(display_, blank);
+    if (blank != None) {
+        XColor dummy{};
+        hiddenCursor_ = XCreatePixmapCursor(display_, blank, blank, &dummy, &dummy, 0, 0);
+        XFreePixmap(display_, blank);
+    }
 
     // Query XInput2 for zero-latency raw hardware mouse deltas (XI_RawMotion)
     int evBase = 0, errBase = 0;
@@ -272,6 +274,21 @@ void Window::pollEvents(WindowEvents& outEvents, const std::function<void(Key)>&
             case ButtonRelease:
                 if (ev.xbutton.button < 8) {
                     mouseButtons_[ev.xbutton.button] = false;
+                }
+                break;
+
+            case MotionNotify:
+                // Fallback mouse-look if XInput2 is unavailable on this X11 server
+                if (xiOpcode_ < 0 && mouseCaptured_) {
+                    int cx = static_cast<int>(width_ / 2);
+                    int cy = static_cast<int>(height_ / 2);
+                    int dx = ev.xmotion.x - cx;
+                    int dy = ev.xmotion.y - cy;
+                    if (dx != 0 || dy != 0) {
+                        outEvents.mouseDX += static_cast<double>(dx);
+                        outEvents.mouseDY += static_cast<double>(dy);
+                        XWarpPointer(display_, None, window_, 0, 0, 0, 0, cx, cy);
+                    }
                 }
                 break;
 

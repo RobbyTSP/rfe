@@ -8,34 +8,28 @@ import rfe_raymarch;
 // - 4 real cloud genera: Stratus, Cumulus, Cumulonimbus (anvil+lightning), Cirrus
 // ============================================================================
 
-float cloudHash(float3 p) {
-    p = frac(p * float3(0.1031, 0.1030, 0.0973));
-    p += dot(p, p.yxz + 33.33);
-    return frac((p.x + p.y) * p.z);
-}
-
-float3 cloudHash33(float3 p) {
-    p = float3(
-        dot(p, float3(127.1, 311.7, 74.7)),
-        dot(p, float3(269.5, 183.3, 246.1)),
-        dot(p, float3(113.5, 271.9, 124.6))
-    );
-    return frac(sin(p) * 43758.5453123);
+// Bit-exact 3D integer lattice hash (zero GPU FMA discontinuity artifacts)
+float cloudHash3i(int3 ip) {
+    uint h = uint(ip.x) * 374761393u + uint(ip.y) * 668265263u + uint(ip.z) * 2147483647u;
+    h = (h ^ (h >> 13u)) * 1274126177u;
+    h = h ^ (h >> 16u);
+    return float(h & 0x00FFFFFFu) * (1.0 / 16777216.0);
 }
 
 float cloudNoise3D(float3 p) {
-    float3 i = floor(p);
-    float3 f = frac(p);
+    float3 fl = floor(p);
+    int3 i = int3(fl);
+    float3 f = p - fl;
     float3 u = f * f * (3.0 - 2.0 * f);
 
-    float n000 = cloudHash(i + float3(0, 0, 0));
-    float n100 = cloudHash(i + float3(1, 0, 0));
-    float n010 = cloudHash(i + float3(0, 1, 0));
-    float n110 = cloudHash(i + float3(1, 1, 0));
-    float n001 = cloudHash(i + float3(0, 0, 1));
-    float n101 = cloudHash(i + float3(1, 0, 1));
-    float n011 = cloudHash(i + float3(0, 1, 1));
-    float n111 = cloudHash(i + float3(1, 1, 1));
+    float n000 = cloudHash3i(i + int3(0, 0, 0));
+    float n100 = cloudHash3i(i + int3(1, 0, 0));
+    float n010 = cloudHash3i(i + int3(0, 1, 0));
+    float n110 = cloudHash3i(i + int3(1, 1, 0));
+    float n001 = cloudHash3i(i + int3(0, 0, 1));
+    float n101 = cloudHash3i(i + int3(1, 0, 1));
+    float n011 = cloudHash3i(i + int3(0, 1, 1));
+    float n111 = cloudHash3i(i + int3(1, 1, 1));
 
     float nx00 = lerp(n000, n100, u.x);
     float nx10 = lerp(n010, n110, u.x);
@@ -136,7 +130,7 @@ public float rfeSampleCloudDensity(float3 p, float time, float weatherMode, bool
                 outHeightNorm = hNorm;
             }
             float flash = pow(max(0.0, sin(time * 2.7) * sin(time * 7.3) * sin(time * 13.1)), 12.0);
-            outStormGlow = flash * radialMask * (1.0 - abs(hNorm - 0.35) * 2.0);
+            outStormGlow = flash * radialMask * max(0.0, 1.0 - abs(hNorm - 0.35) * 2.0);
         }
     }
 
@@ -149,27 +143,37 @@ public float rfeSampleCloudDensity(float3 p, float time, float weatherMode, out 
     return rfeSampleCloudDensity(p, time, weatherMode, false, outStormGlow, h);
 }
 
-// 4. CIRRUS (10,800m - 13,500m): Curved high-altitude ice-crystal wisps
-public float3 rfeEvalCirrus(
+// 4. CIRRUS (10,800m - 13,500m): Curved high-altitude ice-crystal wisps (returns RGB + Alpha)
+public float4 rfeEvalCirrusRGBA(
     float3 camPos, float3 rayDir, float maxDist,
-    float3 sunDir, float3 sunColor, float time
+    float3 sunDir, float3 sunColor, float3 skyZenith, float time
 ) {
-    if (rayDir.y <= 0.015) return float3(0.0);
+    if (abs(rayDir.y) <= 0.015) return float4(0.0);
     const float cirrusAlt = 11800.0;
     float t = (cirrusAlt - camPos.y) / rayDir.y;
-    if (t <= 0.0 || t > maxDist) return float3(0.0);
+    if (t <= 0.0 || t > maxDist) return float4(0.0);
 
     float3 hit = camPos + rayDir * t;
     float2 uv = hit.xz * 0.00022 + float2(time * 0.003, time * 0.001);
     float w1 = cloudNoise3D(float3(uv * 1.4, 1.0));
     float w2 = cloudNoise3D(float3(uv * 3.1 + float2(w1 * 1.5, -w1 * 1.2), 2.7));
     float wisp = cloudFbm3D(float3(uv * float2(0.7, 1.6) + float2(w1 * 1.8, w2 * 1.3), 4.1));
-    float streak = smoothstep(0.56, 0.84, wisp) * smoothstep(0.015, 0.18, rayDir.y);
+    float streak = smoothstep(0.56, 0.84, wisp) * smoothstep(0.015, 0.18, abs(rayDir.y));
 
     float cosTheta = dot(rayDir, sunDir);
     float forward = rfeMiePhase(cosTheta, 0.68);
-    float3 iceCol = sunColor * (0.45 + 0.85 * forward) + float3(0.32, 0.42, 0.62) * 0.35;
-    return iceCol * streak * 0.55;
+    // Scale ambient by skyZenith so cirrus never glows bright blue at midnight
+    float3 iceCol = sunColor * (0.45 + 0.85 * forward) + skyZenith * 0.45;
+    float alpha = clamp(streak * 0.55, 0.0, 0.85);
+    return float4(iceCol, alpha);
+}
+
+public float3 rfeEvalCirrus(
+    float3 camPos, float3 rayDir, float maxDist,
+    float3 sunDir, float3 sunColor, float time
+) {
+    float4 c = rfeEvalCirrusRGBA(camPos, rayDir, maxDist, sunDir, sunColor, float3(0.08, 0.12, 0.22), time);
+    return c.rgb * c.a;
 }
 
 // Integrate 3D volumetric cloud layers along view ray
@@ -253,8 +257,11 @@ public float4 rfeRaymarchClouds(
         }
     }
 
-    float3 cirrus = rfeEvalCirrus(camPos, rayDir, maxDist, sunDir, sunColor, time);
-    accumLight += transmittance * cirrus;
+    float4 cirrus = rfeEvalCirrusRGBA(camPos, rayDir, maxDist, sunDir, sunColor, skyZenith, time);
+    if (cirrus.a > 0.001) {
+        accumLight += transmittance * cirrus.rgb * cirrus.a;
+        transmittance *= (1.0 - cirrus.a);
+    }
 
     return float4(accumLight, 1.0 - transmittance);
 }

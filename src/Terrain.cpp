@@ -225,6 +225,7 @@ glm::vec2 Terrain::latLonToWorld(float lat, float lon) const {
 }
 
 glm::vec2 Terrain::worldToNormalizedUV(float x, float z) const {
+    if (width_ <= 0 || height_ <= 0) return glm::vec2(0.0f);
     float px = originPx_ + x / metersPerPixel_;
     float py = originPy_ + z / metersPerPixel_;
     return glm::vec2(px / static_cast<float>(width_), py / static_cast<float>(height_));

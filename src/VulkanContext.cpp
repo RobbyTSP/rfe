@@ -562,15 +562,17 @@ uint32_t VulkanContext::findMemoryType(uint32_t typeFilter, VkMemoryPropertyFlag
     VkPhysicalDeviceMemoryProperties memProps;
     vkGetPhysicalDeviceMemoryProperties(physDevice_, &memProps);
     for (uint32_t i = 0; i < memProps.memoryTypeCount; ++i) {
-        if ((typeFilter & (1 << i)) && (memProps.memoryTypes[i].propertyFlags & props) == props) {
+        if ((typeFilter & (1u << i)) && (memProps.memoryTypes[i].propertyFlags & props) == props) {
             return i;
         }
     }
-    return 0;
+    return UINT32_MAX;
 }
 
 bool VulkanContext::createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags props, Buffer& outBuf) const {
-    VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    if (size == 0) return false;
+    VkBufferCreateInfo bci{};
+    bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
     bci.size = size;
     bci.usage = usage;
     bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
@@ -579,10 +581,20 @@ bool VulkanContext::createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, Vk
     VkMemoryRequirements req;
     vkGetBufferMemoryRequirements(device_, outBuf.handle, &req);
 
-    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    uint32_t memType = findMemoryType(req.memoryTypeBits, props);
+    if (memType == UINT32_MAX) {
+        destroyBuffer(outBuf);
+        return false;
+    }
+
+    VkMemoryAllocateInfo ai{};
+    ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
     ai.allocationSize = req.size;
-    ai.memoryTypeIndex = findMemoryType(req.memoryTypeBits, props);
-    if (vkAllocateMemory(device_, &ai, nullptr, &outBuf.memory) != VK_SUCCESS) return false;
+    ai.memoryTypeIndex = memType;
+    if (vkAllocateMemory(device_, &ai, nullptr, &outBuf.memory) != VK_SUCCESS) {
+        destroyBuffer(outBuf);
+        return false;
+    }
     vkBindBufferMemory(device_, outBuf.handle, outBuf.memory, 0);
     outBuf.size = size;
     return true;
@@ -984,14 +996,21 @@ VkShaderModule VulkanContext::loadShaderModule(const std::string& spvPath) const
         std::cerr << "[RFE] Failed to open SPIR-V: " << spvPath << "\n";
         return VK_NULL_HANDLE;
     }
-    size_t sz = static_cast<size_t>(file.tellg());
-    std::vector<char> buf(sz);
+    std::streampos pos = file.tellg();
+    if (pos <= 0 || (static_cast<size_t>(pos) % 4) != 0) {
+        std::cerr << "[RFE] Invalid SPIR-V size: " << spvPath << "\n";
+        return VK_NULL_HANDLE;
+    }
+    size_t sz = static_cast<size_t>(pos);
+    std::vector<uint32_t> buf(sz / 4);
     file.seekg(0);
-    file.read(buf.data(), sz);
+    file.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(sz));
+    if (!file.good()) return VK_NULL_HANDLE;
 
-    VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    VkShaderModuleCreateInfo ci{};
+    ci.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
     ci.codeSize = sz;
-    ci.pCode = reinterpret_cast<const uint32_t*>(buf.data());
+    ci.pCode = buf.data();
     VkShaderModule mod = VK_NULL_HANDLE;
     if (vkCreateShaderModule(device_, &ci, nullptr, &mod) != VK_SUCCESS) {
         std::cerr << "[RFE] vkCreateShaderModule failed: " << spvPath << "\n";

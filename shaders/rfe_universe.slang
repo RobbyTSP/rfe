@@ -9,21 +9,28 @@ import rfe_raymarch;
 // - True 27.4 deg Tilted Saturn A/B/C/F Rings with Cassini & Encke Divisions
 // ============================================================================
 
+// Bit-exact 3D integer lattice hash (zero GPU FMA rounding discontinuities)
+float univHash3i(int3 ip) {
+    uint h = uint(ip.x) * 374761393u + uint(ip.y) * 668265263u + uint(ip.z) * 2147483647u;
+    h = (h ^ (h >> 13u)) * 1274126177u;
+    h = h ^ (h >> 16u);
+    return float(h & 0x00FFFFFFu) * (1.0 / 16777216.0);
+}
+
 float univHash31(float3 p) {
-    p = frac(p * float3(443.897, 441.423, 437.195));
-    p += dot(p, p.yzx + 19.19);
-    return frac((p.x + p.y) * p.z);
+    return univHash3i(int3(floor(p)));
 }
 
 float univNoise3(float3 p) {
-    float3 i = floor(p);
-    float3 f = frac(p);
+    float3 fl = floor(p);
+    int3 i = int3(fl);
+    float3 f = p - fl;
     float3 u = f * f * (3.0 - 2.0 * f);
     return lerp(
-        lerp(lerp(univHash31(i + float3(0,0,0)), univHash31(i + float3(1,0,0)), u.x),
-             lerp(univHash31(i + float3(0,1,0)), univHash31(i + float3(1,1,0)), u.x), u.y),
-        lerp(lerp(univHash31(i + float3(0,0,1)), univHash31(i + float3(1,0,1)), u.x),
-             lerp(univHash31(i + float3(0,1,1)), univHash31(i + float3(1,1,1)), u.x), u.y),
+        lerp(lerp(univHash3i(i + int3(0,0,0)), univHash3i(i + int3(1,0,0)), u.x),
+             lerp(univHash3i(i + int3(0,1,0)), univHash3i(i + int3(1,1,0)), u.x), u.y),
+        lerp(lerp(univHash3i(i + int3(0,0,1)), univHash3i(i + int3(1,0,1)), u.x),
+             lerp(univHash3i(i + int3(0,1,1)), univHash3i(i + int3(1,1,1)), u.x), u.y),
         u.z
     );
 }
@@ -280,13 +287,20 @@ float4 renderProceduralPlanet(int idx, float3 rayDir, float3 pDir, float3 sunDir
 
             float3 litRing = ringCol * (0.08 + 1.85 * planetShadow);
 
-            // Proper depth sorting: z > sphereZ is IN FRONT of Saturn's globe!
+            // Proper depth sorting: z > sphereZ is IN FRONT of Saturn's globe, z < sphereZ is BEHIND semi-transparent limb
             if (hitSphere < 0.5) {
                 outCol.rgb = litRing;
                 outCol.a = ringAlpha;
             } else if (z >= sphereZ) {
                 outCol.rgb = lerp(outCol.rgb, litRing, ringAlpha);
                 outCol.a = max(outCol.a, ringAlpha);
+            } else {
+                float backA = ringAlpha * (1.0 - outCol.a);
+                float totalA = outCol.a + backA;
+                if (totalA > 1e-5) {
+                    outCol.rgb = (outCol.rgb * outCol.a + litRing * backA) / totalA;
+                    outCol.a = totalA;
+                }
             }
         }
 
@@ -359,7 +373,9 @@ public float3 rfeEvalUniverse(
     // 2. All 8 Planets & Dwarf Planets + their Moons
     [unroll]
     for (int p = 0; p < 8; ++p) {
-        float3 pDir = normalize(planetDirs[p].xyz);
+        float pLen2 = dot(planetDirs[p].xyz, planetDirs[p].xyz);
+        if (pLen2 < 1e-8) continue;
+        float3 pDir = planetDirs[p].xyz * rsqrt(pLen2);
         float ang = acos(clamp(dot(rayDir, pDir), -1.0, 1.0));
         float pxP = ang / max(pxSize, 1e-6);
         float halo = exp(-pxP * pxP * 0.6) * 1.4 * planetDirs[p].w;

@@ -7,21 +7,24 @@ import rfe_raymarch;
 // - 3D Forked Lightning Bolts & Volumetric Storm Flash Illumination
 // ============================================================================
 
-float wHash31(float3 p) {
-    p = frac(p * float3(0.1031, 0.1030, 0.0973));
-    p += dot(p, p.yxz + 33.33);
-    return frac((p.x + p.y) * p.z);
+// Bit-exact 3D integer lattice hash (zero GPU FMA straight-line artifacts at large world coordinates)
+float wHash3i(int3 ip) {
+    uint h = uint(ip.x) * 374761393u + uint(ip.y) * 668265263u + uint(ip.z) * 2147483647u;
+    h = (h ^ (h >> 13u)) * 1274126177u;
+    h = h ^ (h >> 16u);
+    return float(h & 0x00FFFFFFu) * (1.0 / 16777216.0);
 }
 
 float wNoise3(float3 p) {
-    float3 i = floor(p);
-    float3 f = frac(p);
+    float3 fl = floor(p);
+    int3 i = int3(fl);
+    float3 f = p - fl;
     float3 u = f * f * (3.0 - 2.0 * f);
     return lerp(
-        lerp(lerp(wHash31(i + float3(0,0,0)), wHash31(i + float3(1,0,0)), u.x),
-             lerp(wHash31(i + float3(0,1,0)), wHash31(i + float3(1,1,0)), u.x), u.y),
-        lerp(lerp(wHash31(i + float3(0,0,1)), wHash31(i + float3(1,0,1)), u.x),
-             lerp(wHash31(i + float3(0,1,1)), wHash31(i + float3(1,1,1)), u.x), u.y),
+        lerp(lerp(wHash3i(i + int3(0,0,0)), wHash3i(i + int3(1,0,0)), u.x),
+             lerp(wHash3i(i + int3(0,1,0)), wHash3i(i + int3(1,1,0)), u.x), u.y),
+        lerp(lerp(wHash3i(i + int3(0,0,1)), wHash3i(i + int3(1,0,1)), u.x),
+             lerp(wHash3i(i + int3(0,1,1)), wHash3i(i + int3(1,1,1)), u.x), u.y),
         u.z
     );
 }
