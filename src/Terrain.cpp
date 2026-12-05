@@ -156,6 +156,31 @@ float Terrain::sampleHeight(float x, float z) const {
     return demH + microDetail(x, z, demH);
 }
 
+float Terrain::sampleMeshHeight(float x, float z) const {
+    if (meshGridHeights_.empty() || meshGridDim_ < 2) {
+        return sampleHeight(x, z);
+    }
+    float gx = (x - meshStartX_) / meshStepMeters_;
+    float gz = (z - meshStartZ_) / meshStepMeters_;
+    int maxCell = meshGridDim_ - 2;
+    int ix = std::clamp(static_cast<int>(std::floor(gx)), 0, maxCell);
+    int iz = std::clamp(static_cast<int>(std::floor(gz)), 0, maxCell);
+    float fx = std::clamp(gx - static_cast<float>(ix), 0.0f, 1.0f);
+    float fz = std::clamp(gz - static_cast<float>(iz), 0.0f, 1.0f);
+
+    const size_t stride = static_cast<size_t>(meshGridDim_);
+    float hTL = meshGridHeights_[static_cast<size_t>(iz) * stride + static_cast<size_t>(ix)];
+    float hTR = meshGridHeights_[static_cast<size_t>(iz) * stride + static_cast<size_t>(ix + 1)];
+    float hBL = meshGridHeights_[static_cast<size_t>(iz + 1) * stride + static_cast<size_t>(ix)];
+    float hBR = meshGridHeights_[static_cast<size_t>(iz + 1) * stride + static_cast<size_t>(ix + 1)];
+
+    // Matches exact triangle split in buildChunks: (tl, bl, tr) and (tr, bl, br)
+    if (fx + fz <= 1.0f) {
+        return hTL + fx * (hTR - hTL) + fz * (hBL - hTL);
+    }
+    return hBR + (1.0f - fx) * (hBL - hBR) + (1.0f - fz) * (hTR - hBR);
+}
+
 glm::vec3 Terrain::sampleNormal(float x, float z) const {
     const float eps = 4.0f;
     float hL = sampleHeight(x - eps, z);
@@ -222,6 +247,13 @@ void Terrain::buildChunks(const VulkanContext& ctx) {
     const float chunkWorldSize = worldSize_ / static_cast<float>(kChunks);
     const float stepMeters = chunkWorldSize / static_cast<float>(kStep);
 
+    // Cache exact global mesh vertex heights for O(1) exact rendered-triangle collision queries
+    meshGridDim_ = kChunks * kStep + 1;
+    meshStartX_ = -originPx_ * metersPerPixel_;
+    meshStartZ_ = -originPy_ * metersPerPixel_;
+    meshStepMeters_ = stepMeters;
+    meshGridHeights_.assign(static_cast<size_t>(meshGridDim_) * static_cast<size_t>(meshGridDim_), 0.0f);
+
     chunks_.reserve(kChunks * kChunks);
     for (int cz = 0; cz < kChunks; ++cz) {
         for (int cx = 0; cx < kChunks; ++cx) {
@@ -234,10 +266,14 @@ void Terrain::buildChunks(const VulkanContext& ctx) {
 
             for (int gz = 0; gz <= kStep; ++gz) {
                 float wz = startZ + static_cast<float>(gz) * stepMeters;
+                int globalZ = cz * kStep + gz;
                 for (int gx = 0; gx <= kStep; ++gx) {
                     float wx = startX + static_cast<float>(gx) * stepMeters;
+                    int globalX = cx * kStep + gx;
                     float wy = sampleHeight(wx, wz);
                     glm::vec3 normal = sampleNormal(wx, wz);
+
+                    meshGridHeights_[static_cast<size_t>(globalZ) * static_cast<size_t>(meshGridDim_) + static_cast<size_t>(globalX)] = wy;
 
                     Vertex v{glm::vec3(wx, wy, wz), normal};
                     verts[gz * (kStep + 1) + gx] = v;

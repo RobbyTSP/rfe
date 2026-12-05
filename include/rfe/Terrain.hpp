@@ -35,6 +35,7 @@ public:
     void draw(VkCommandBuffer cmd, const glm::mat4& viewProj) const;
 
     float sampleHeight(float x, float z) const;
+    float sampleMeshHeight(float x, float z) const;
     float sampleDemHeight(float x, float z) const;
     glm::vec3 sampleNormal(float x, float z) const;
     float sampleSlopeDeg(float x, float z) const;
@@ -65,6 +66,11 @@ private:
     float maxElev_ = 8848.86f;
 
     std::vector<float> heights_;
+    std::vector<float> meshGridHeights_;
+    int meshGridDim_ = 0;
+    float meshStartX_ = 0.0f;
+    float meshStartZ_ = 0.0f;
+    float meshStepMeters_ = 1.0f;
     std::vector<TerrainChunk> chunks_;
     Texture2D minimapTex_;
     Texture2D heightmapTex_;
