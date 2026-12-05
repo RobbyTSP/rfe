@@ -374,6 +374,230 @@ Mesh Mesh::createExpeditionTentFloor(const VulkanContext& ctx, float radius) {
     return m;
 }
 
+namespace {
+
+void addBox(std::vector<MeshVertex>& verts, std::vector<uint32_t>& indices,
+            const glm::vec3& center, const glm::vec3& halfExt) {
+    glm::vec3 c = center, h = halfExt;
+    glm::vec3 p000(c.x - h.x, c.y - h.y, c.z - h.z);
+    glm::vec3 p100(c.x + h.x, c.y - h.y, c.z - h.z);
+    glm::vec3 p110(c.x + h.x, c.y + h.y, c.z - h.z);
+    glm::vec3 p010(c.x - h.x, c.y + h.y, c.z - h.z);
+    glm::vec3 p001(c.x - h.x, c.y - h.y, c.z + h.z);
+    glm::vec3 p101(c.x + h.x, c.y - h.y, c.z + h.z);
+    glm::vec3 p111(c.x + h.x, c.y + h.y, c.z + h.z);
+    glm::vec3 p011(c.x - h.x, c.y + h.y, c.z + h.z);
+    addQuad(verts, indices, p001, p101, p111, p011, {0,0}, {1,0}, {1,1}, {0,1}, false); // +Z
+    addQuad(verts, indices, p100, p000, p010, p110, {0,0}, {1,0}, {1,1}, {0,1}, false); // -Z
+    addQuad(verts, indices, p101, p100, p110, p111, {0,0}, {1,0}, {1,1}, {0,1}, false); // +X
+    addQuad(verts, indices, p000, p001, p011, p010, {0,0}, {1,0}, {1,1}, {0,1}, false); // -X
+    addQuad(verts, indices, p011, p111, p110, p010, {0,0}, {1,0}, {1,1}, {0,1}, false); // +Y
+    addQuad(verts, indices, p000, p100, p101, p001, {0,0}, {1,0}, {1,1}, {0,1}, false); // -Y
+}
+
+void addCylinderY(std::vector<MeshVertex>& verts, std::vector<uint32_t>& indices,
+                  const glm::vec3& baseCenter, float radBot, float radTop, float height, int sides = 12) {
+    uint32_t base = static_cast<uint32_t>(verts.size());
+    for (int i = 0; i <= sides; ++i) {
+        float u = static_cast<float>(i) / sides;
+        float a = u * 2.0f * kPi;
+        float ca = std::cos(a), sa = std::sin(a);
+        glm::vec3 n = glm::normalize(glm::vec3(ca, 0.0f, sa));
+        verts.push_back({baseCenter + glm::vec3(ca * radBot, 0.0f, sa * radBot), n, {u, 0.0f}});
+        verts.push_back({baseCenter + glm::vec3(ca * radTop, height, sa * radTop), n, {u, 1.0f}});
+    }
+    for (int i = 0; i < sides; ++i) {
+        uint32_t b0 = base + i * 2, t0 = b0 + 1, b1 = b0 + 2, t1 = b0 + 3;
+        indices.push_back(b0); indices.push_back(t0); indices.push_back(b1);
+        indices.push_back(b1); indices.push_back(t0); indices.push_back(t1);
+    }
+    // Top cap
+    if (radTop > 1e-4f) {
+        uint32_t cIdx = static_cast<uint32_t>(verts.size());
+        verts.push_back({baseCenter + glm::vec3(0.0f, height, 0.0f), {0, 1, 0}, {0.5f, 0.5f}});
+        for (int i = 0; i <= sides; ++i) {
+            float a = static_cast<float>(i) / sides * 2.0f * kPi;
+            verts.push_back({baseCenter + glm::vec3(std::cos(a) * radTop, height, std::sin(a) * radTop), {0, 1, 0}, {0.5f, 0.5f}});
+        }
+        for (int i = 0; i < sides; ++i) {
+            indices.push_back(cIdx);
+            indices.push_back(cIdx + 1 + i + 1);
+            indices.push_back(cIdx + 1 + i);
+        }
+    }
+}
+
+void addEllipsoid(std::vector<MeshVertex>& verts, std::vector<uint32_t>& indices,
+                  const glm::vec3& center, const glm::vec3& radii, int stacks = 8, int slices = 12) {
+    uint32_t base = static_cast<uint32_t>(verts.size());
+    for (int st = 0; st <= stacks; ++st) {
+        float v = static_cast<float>(st) / stacks;
+        float phi = v * kPi;
+        for (int sl = 0; sl <= slices; ++sl) {
+            float u = static_cast<float>(sl) / slices;
+            float th = u * 2.0f * kPi;
+            glm::vec3 d(std::sin(phi) * std::cos(th), std::cos(phi), std::sin(phi) * std::sin(th));
+            glm::vec3 n = glm::normalize(d / glm::max(radii, glm::vec3(0.01f)));
+            verts.push_back({center + d * radii, n, {u, v}});
+        }
+    }
+    for (int st = 0; st < stacks; ++st) {
+        for (int sl = 0; sl < slices; ++sl) {
+            uint32_t a = base + st * (slices + 1) + sl;
+            uint32_t b = a + 1;
+            uint32_t c = base + (st + 1) * (slices + 1) + sl;
+            uint32_t d = c + 1;
+            indices.push_back(a); indices.push_back(c); indices.push_back(b);
+            indices.push_back(b); indices.push_back(c); indices.push_back(d);
+        }
+    }
+}
+
+void addTorusY(std::vector<MeshVertex>& verts, std::vector<uint32_t>& indices,
+               const glm::vec3& center, float majorR, float minorR, int majSegs = 16, int minSegs = 8) {
+    uint32_t base = static_cast<uint32_t>(verts.size());
+    for (int i = 0; i <= majSegs; ++i) {
+        float u = static_cast<float>(i) / majSegs;
+        float th = u * 2.0f * kPi;
+        float ct = std::cos(th), st = std::sin(th);
+        for (int j = 0; j <= minSegs; ++j) {
+            float v = static_cast<float>(j) / minSegs;
+            float ph = v * 2.0f * kPi;
+            float cp = std::cos(ph), sp = std::sin(ph);
+            float r = majorR + minorR * cp;
+            glm::vec3 p(ct * r, minorR * sp, st * r);
+            glm::vec3 n = glm::normalize(glm::vec3(ct * cp, sp, st * cp));
+            verts.push_back({center + p, n, {u * 4.0f, v}});
+        }
+    }
+    for (int i = 0; i < majSegs; ++i) {
+        for (int j = 0; j < minSegs; ++j) {
+            uint32_t a = base + i * (minSegs + 1) + j;
+            uint32_t b = a + 1;
+            uint32_t c = base + (i + 1) * (minSegs + 1) + j;
+            uint32_t d = c + 1;
+            indices.push_back(a); indices.push_back(c); indices.push_back(b);
+            indices.push_back(b); indices.push_back(c); indices.push_back(d);
+        }
+    }
+}
+
+} // namespace
+
+Mesh Mesh::createExpeditionCot(const VulkanContext& ctx) {
+    std::vector<MeshVertex> verts;
+    std::vector<uint32_t> indices;
+
+    // Aluminum folding frame rails + 6 legs (length 1.98m along Z, width 0.78m along X)
+    const float hw = 0.38f, hl = 0.98f, frameY = 0.16f;
+    addTubeSegment(verts, indices, {-hw, frameY, -hl}, {-hw, frameY, hl}, 0.018f, 6);
+    addTubeSegment(verts, indices, { hw, frameY, -hl}, { hw, frameY, hl}, 0.018f, 6);
+    const float legZ[3] = {-0.78f, 0.0f, 0.78f};
+    for (float lz : legZ) {
+        addTubeSegment(verts, indices, {-hw, frameY, lz}, {-hw + 0.04f, 0.0f, lz}, 0.016f, 6);
+        addTubeSegment(verts, indices, { hw, frameY, lz}, { hw - 0.04f, 0.0f, lz}, 0.016f, 6);
+        addTubeSegment(verts, indices, {-hw, frameY - 0.01f, lz}, {hw, frameY - 0.01f, lz}, 0.015f, 6);
+    }
+    // Thick insulated alpine sleeping pad resting on the cot frame
+    addBox(verts, indices, {0.0f, frameY + 0.045f, 0.0f}, {hw + 0.02f, 0.045f, hl + 0.02f});
+
+    Mesh m;
+    m.upload(ctx, verts, indices);
+    return m;
+}
+
+Mesh Mesh::createSleepingBagAndPillow(const VulkanContext& ctx) {
+    std::vector<MeshVertex> verts;
+    std::vector<uint32_t> indices;
+
+    // Puffy baffled expedition down sleeping bag (7 plump horizontal down chambers along Z)
+    constexpr int kBaffles = 7;
+    for (int i = 0; i < kBaffles; ++i) {
+        float frac = static_cast<float>(i) / (kBaffles - 1); // 0 = foot (+Z), 1 = chest/shoulders (-Z)
+        float z = 0.72f - frac * 1.18f;
+        float w = 0.28f + std::sin(frac * kPi * 0.85f + 0.25f) * 0.10f;
+        float h = 0.10f + std::sin(frac * kPi * 0.80f + 0.2f) * 0.045f;
+        addEllipsoid(verts, indices, {0.0f, 0.28f + h * 0.35f, z}, {w, h, 0.145f}, 7, 12);
+    }
+    // Cozy contoured mummy hood & soft down pillow at the head end (-Z)
+    addEllipsoid(verts, indices, {0.0f, 0.30f, -0.72f}, {0.30f, 0.11f, 0.20f}, 8, 12);
+    addEllipsoid(verts, indices, {0.0f, 0.34f, -0.68f}, {0.24f, 0.09f, 0.15f}, 8, 12);
+
+    Mesh m;
+    m.upload(ctx, verts, indices);
+    return m;
+}
+
+Mesh Mesh::createCampStoveAndThermos(const VulkanContext& ctx) {
+    std::vector<MeshVertex> verts;
+    std::vector<uint32_t> indices;
+
+    // 1. Isobutane expedition fuel canister + burner head + pot supports at (0, 0, 0)
+    addCylinderY(verts, indices, {0.0f, 0.0f, 0.0f}, 0.075f, 0.072f, 0.11f, 12);
+    addCylinderY(verts, indices, {0.0f, 0.11f, 0.0f}, 0.025f, 0.032f, 0.045f, 10);
+    // 3 folding metal pot-support arms
+    for (int i = 0; i < 3; ++i) {
+        float a = static_cast<float>(i) * (2.0f * kPi / 3.0f);
+        addTubeSegment(verts, indices, {std::cos(a) * 0.025f, 0.145f, std::sin(a) * 0.025f},
+                       {std::cos(a) * 0.085f, 0.165f, std::sin(a) * 0.085f}, 0.006f, 4);
+    }
+    // 2. Titanium/steel expedition tea kettle/pot sitting on the burner
+    addCylinderY(verts, indices, {0.0f, 0.168f, 0.0f}, 0.082f, 0.078f, 0.125f, 14);
+    addEllipsoid(verts, indices, {0.0f, 0.295f, 0.0f}, {0.075f, 0.022f, 0.075f}, 5, 12); // Kettle lid
+    // 3. Insulated vacuum thermos bottle & camp mug right beside the stove
+    addCylinderY(verts, indices, {0.26f, 0.0f, 0.08f}, 0.052f, 0.050f, 0.26f, 12);
+    addCylinderY(verts, indices, {0.26f, 0.26f, 0.08f}, 0.046f, 0.042f, 0.055f, 12); // Thermos cap
+    addCylinderY(verts, indices, {-0.22f, 0.0f, 0.14f}, 0.048f, 0.048f, 0.095f, 12); // Steaming tea mug
+
+    Mesh m;
+    m.upload(ctx, verts, indices);
+    return m;
+}
+
+Mesh Mesh::createStoveFlame(const VulkanContext& ctx) {
+    std::vector<MeshVertex> verts;
+    std::vector<uint32_t> indices;
+
+    // Ring of glowing blue butane flame jets right under the kettle (y = 0.152..0.178)
+    addTorusY(verts, indices, {0.0f, 0.158f, 0.0f}, 0.042f, 0.013f, 14, 6);
+    addEllipsoid(verts, indices, {0.0f, 0.162f, 0.0f}, {0.048f, 0.018f, 0.048f}, 5, 10);
+
+    Mesh m;
+    m.upload(ctx, verts, indices);
+    return m;
+}
+
+Mesh Mesh::createExpeditionGearPile(const VulkanContext& ctx) {
+    std::vector<MeshVertex> verts;
+    std::vector<uint32_t> indices;
+
+    // 1. 75L Himalayan expedition backpack (upright-leaning)
+    addBox(verts, indices, {0.0f, 0.32f, 0.0f}, {0.22f, 0.32f, 0.16f});
+    addEllipsoid(verts, indices, {0.0f, 0.66f, 0.0f}, {0.21f, 0.10f, 0.15f}, 6, 10); // Top lid pocket
+    addBox(verts, indices, {0.0f, 0.24f, 0.17f}, {0.15f, 0.16f, 0.05f});             // Front crampon pouch
+
+    // 2. Twin high-altitude oxygen cylinders + brass regulator valves
+    addCylinderY(verts, indices, {-0.38f, 0.0f, 0.16f}, 0.072f, 0.072f, 0.48f, 12);
+    addEllipsoid(verts, indices, {-0.38f, 0.48f, 0.16f}, {0.072f, 0.06f, 0.072f}, 5, 10);
+    addCylinderY(verts, indices, {-0.38f, 0.54f, 0.16f}, 0.022f, 0.022f, 0.07f, 8);
+
+    addCylinderY(verts, indices, {-0.22f, 0.0f, 0.24f}, 0.072f, 0.072f, 0.48f, 12);
+    addEllipsoid(verts, indices, {-0.22f, 0.48f, 0.24f}, {0.072f, 0.06f, 0.072f}, 5, 10);
+    addCylinderY(verts, indices, {-0.22f, 0.54f, 0.24f}, 0.022f, 0.022f, 0.07f, 8);
+
+    // 3. Coiled 50m dynamic climbing rope (stacked double torus coil on floor)
+    addTorusY(verts, indices, {0.38f, 0.045f, 0.22f}, 0.20f, 0.036f, 16, 8);
+    addTorusY(verts, indices, {0.38f, 0.105f, 0.22f}, 0.19f, 0.034f, 16, 8);
+
+    // 4. Mountaineering ice axe leaning against the backpack
+    addTubeSegment(verts, indices, {0.26f, 0.02f, -0.04f}, {0.10f, 0.78f, -0.14f}, 0.015f, 6); // Shaft
+    addTubeSegment(verts, indices, {-0.04f, 0.79f, -0.14f}, {0.24f, 0.76f, -0.14f}, 0.016f, 5); // Pick + adze head
+
+    Mesh m;
+    m.upload(ctx, verts, indices);
+    return m;
+}
+
 Mesh Mesh::createFlagPole(const VulkanContext& ctx, float height) {
     std::vector<MeshVertex> verts;
     std::vector<uint32_t> indices;

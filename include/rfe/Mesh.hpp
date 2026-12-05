@@ -27,6 +27,12 @@ public:
     static Mesh createExpeditionTentPoles(const VulkanContext& ctx, float radius = 2.65f, float height = 2.25f);
     static Mesh createExpeditionTentFlap(const VulkanContext& ctx, float radius = 2.65f, float height = 2.25f);
     static Mesh createExpeditionTentFloor(const VulkanContext& ctx, float radius = 2.60f);
+    // RFE 0.5.6: Cozy expedition tent interior furnishings (cot/pad, puffy down sleeping bag & pillow, gas stove + flame, backpack/O2/rope/ice-axe)
+    static Mesh createExpeditionCot(const VulkanContext& ctx);
+    static Mesh createSleepingBagAndPillow(const VulkanContext& ctx);
+    static Mesh createCampStoveAndThermos(const VulkanContext& ctx);
+    static Mesh createStoveFlame(const VulkanContext& ctx);
+    static Mesh createExpeditionGearPile(const VulkanContext& ctx);
     static Mesh createFlagPole(const VulkanContext& ctx, float height = 2.6f);
     static Mesh createRockBoulder(const VulkanContext& ctx, float radius = 1.2f, uint32_t seed = 42);
 
