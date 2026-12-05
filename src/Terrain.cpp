@@ -38,17 +38,21 @@ inline float valueNoise(float x, float z) {
 }
 
 bool aabbInFrustum(const glm::mat4& vp, const glm::vec3& mn, const glm::vec3& mx) {
+    // Pad bounds generously so steep ridges / edge chunks never pop out
+    glm::vec3 bMin = mn - glm::vec3(60.0f);
+    glm::vec3 bMax = mx + glm::vec3(60.0f);
     std::array<glm::vec4, 6> planes;
     planes[0] = glm::vec4(vp[0][3] + vp[0][0], vp[1][3] + vp[1][0], vp[2][3] + vp[2][0], vp[3][3] + vp[3][0]);
     planes[1] = glm::vec4(vp[0][3] - vp[0][0], vp[1][3] - vp[1][0], vp[2][3] - vp[2][0], vp[3][3] - vp[3][0]);
     planes[2] = glm::vec4(vp[0][3] + vp[0][1], vp[1][3] + vp[1][1], vp[2][3] + vp[2][1], vp[3][3] + vp[3][1]);
     planes[3] = glm::vec4(vp[0][3] - vp[0][1], vp[1][3] - vp[1][1], vp[2][3] - vp[2][1], vp[3][3] - vp[3][1]);
-    planes[4] = glm::vec4(vp[0][3] + vp[0][2], vp[1][3] + vp[1][2], vp[2][3] + vp[2][2], vp[3][3] + vp[3][2]);
+    // Vulkan [0, 1] depth near plane is z >= 0 (row 2), far plane is z <= w (row 3 - row 2)
+    planes[4] = glm::vec4(vp[0][2],            vp[1][2],            vp[2][2],            vp[3][2]);
     planes[5] = glm::vec4(vp[0][3] - vp[0][2], vp[1][3] - vp[1][2], vp[2][3] - vp[2][2], vp[3][3] - vp[3][2]);
 
     for (const auto& p : planes) {
         glm::vec3 n(p.x, p.y, p.z);
-        glm::vec3 pv(n.x >= 0.0f ? mx.x : mn.x, n.y >= 0.0f ? mx.y : mn.y, n.z >= 0.0f ? mx.z : mn.z);
+        glm::vec3 pv(n.x >= 0.0f ? bMax.x : bMin.x, n.y >= 0.0f ? bMax.y : bMin.y, n.z >= 0.0f ? bMax.z : bMin.z);
         if (glm::dot(n, pv) + p.w < 0.0f) return false;
     }
     return true;
