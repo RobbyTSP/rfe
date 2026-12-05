@@ -417,6 +417,25 @@ std::vector<int16_t> synthTentZipper(uint32_t seed) {
     return toPcm16(buf);
 }
 
+// RFE 0.5.7: Gentle cozy pressurized butane camp stove hiss (loops softly inside expedition tents)
+std::vector<int16_t> synthStoveHiss(uint32_t seed) {
+    constexpr int kFade = 2205;
+    const int n = kSampleRate * 4 + kFade;
+    std::vector<float> buf(n, 0.0f);
+    float lp1 = 0.0f, lp2 = 0.0f;
+    for (int i = 0; i < n; ++i) {
+        float t = static_cast<float>(i) / static_cast<float>(kSampleRate);
+        float nz = xorshiftNoise(seed);
+        lp1 += 0.24f * (nz - lp1);
+        lp2 += 0.03f * (nz - lp2);
+        float hiss = (lp1 - lp2) * 0.55f + lp2 * 0.45f;
+        float gentleBurn = 0.90f + 0.10f * std::sin(kTwoPi * t * 1.5f);
+        buf[i] = std::clamp(hiss * gentleBurn * 0.42f, -0.95f, 0.95f);
+    }
+    crossfadeLoop(buf, kFade);
+    return toPcm16(buf);
+}
+
 } // namespace
 
 AudioEngine::~AudioEngine() { shutdown(); }
@@ -481,6 +500,7 @@ bool AudioEngine::init() {
     bufCampBeacon_   = createMonoBuffer(synthCampBeacon(0xBEEF1234u), kSampleRate);
     bufHeartbeat_    = createMonoBuffer(synthHeartbeat(), kSampleRate);
     bufBreath_       = createMonoBuffer(synthBreath(0x77119933u), kSampleRate);
+    bufStoveHiss_    = createMonoBuffer(synthStoveHiss(0xC024C024u), kSampleRate);
     bufFootstep_     = createMonoBuffer(synthFootstepSnow(0x2468ACE0u), kSampleRate);
     bufFootstepIce_  = createMonoBuffer(synthFootstepIce(0x31415926u), kSampleRate);
     bufFootstepRock_ = createMonoBuffer(synthFootstepRock(0x27182818u), kSampleRate);
@@ -512,6 +532,7 @@ bool AudioEngine::init() {
     srcRain3D_    = makeLoopSrc(bufRain_,      false, 8.0f,  80.0f,  0.40f);
     srcHeartbeat_ = makeLoopSrc(bufHeartbeat_, true,  1.0f,  10.0f,  0.0f);
     srcBreath_    = makeLoopSrc(bufBreath_,    true,  1.0f,  10.0f,  0.0f);
+    srcStoveHiss_ = makeLoopSrc(bufStoveHiss_, true,  1.0f,  10.0f,  0.0f);
 
     auto makeOneShotSrc = [](uint32_t buf, float refDist, float maxDist, float rolloff) -> uint32_t {
         ALuint s = 0;
@@ -582,6 +603,7 @@ bool AudioEngine::init() {
                     windFilter_ = static_cast<uint32_t>(wf);
                     alSourcei(srcWind3D_, AL_DIRECT_FILTER, static_cast<ALint>(windFilter_));
                     alSourcei(srcHowl3D_, AL_DIRECT_FILTER, static_cast<ALint>(windFilter_));
+                    alSourcei(srcRain3D_, AL_DIRECT_FILTER, static_cast<ALint>(windFilter_));
                 }
             } else {
                 pAlDeleteEffects(1, &eff);
@@ -600,7 +622,7 @@ void AudioEngine::shutdown() {
     delayedEvents_.clear();
     clearCampEmitters();
 
-    ALuint srcs[] = {srcWind3D_, srcHowl3D_, srcRain3D_, srcHeartbeat_, srcBreath_,
+    ALuint srcs[] = {srcWind3D_, srcHowl3D_, srcRain3D_, srcHeartbeat_, srcBreath_, srcStoveHiss_,
                      srcFootstep_, srcIceAxe_, srcThunder_, srcEventA_, srcEventB_, srcGear_};
     for (ALuint s : srcs) {
         if (s) {
@@ -612,7 +634,7 @@ void AudioEngine::shutdown() {
             alDeleteSources(1, &s);
         }
     }
-    srcWind3D_ = srcHowl3D_ = srcRain3D_ = srcHeartbeat_ = srcBreath_ = 0;
+    srcWind3D_ = srcHowl3D_ = srcRain3D_ = srcHeartbeat_ = srcBreath_ = srcStoveHiss_ = 0;
     srcFootstep_ = srcIceAxe_ = srcThunder_ = srcEventA_ = srcEventB_ = srcGear_ = 0;
 
     if (efxActive_) {
@@ -632,14 +654,14 @@ void AudioEngine::shutdown() {
     }
 
     ALuint bufs[] = {
-        bufWindLow_, bufWindHowl_, bufRain_, bufTentFlap_, bufCampBeacon_, bufHeartbeat_, bufBreath_,
+        bufWindLow_, bufWindHowl_, bufRain_, bufTentFlap_, bufCampBeacon_, bufHeartbeat_, bufBreath_, bufStoveHiss_,
         bufFootstep_, bufFootstepIce_, bufFootstepRock_, bufIceAxe_, bufThunder_,
         bufGlacierCrack_, bufAvalanche_, bufRadioClick_, bufTentZipper_, bufO2Mask_, bufThermos_
     };
     for (ALuint b : bufs) {
         if (b) alDeleteBuffers(1, &b);
     }
-    bufWindLow_ = bufWindHowl_ = bufRain_ = bufTentFlap_ = bufCampBeacon_ = bufHeartbeat_ = bufBreath_ = 0;
+    bufWindLow_ = bufWindHowl_ = bufRain_ = bufTentFlap_ = bufCampBeacon_ = bufHeartbeat_ = bufBreath_ = bufStoveHiss_ = 0;
     bufFootstep_ = bufFootstepIce_ = bufFootstepRock_ = bufIceAxe_ = bufThunder_ = 0;
     bufGlacierCrack_ = bufAvalanche_ = bufRadioClick_ = bufTentZipper_ = bufO2Mask_ = bufThermos_ = 0;
 
@@ -747,13 +769,22 @@ void AudioEngine::setWindOcclusion(float occlusion01) {
     if (!initialized_) return;
     float target = std::clamp(occlusion01, 0.0f, 1.0f);
     windOcclusion_ += (target - windOcclusion_) * 0.15f;
+    float effOcc = std::max(windOcclusion_, tentShelter_);
     if (efxActive_ && windFilter_) {
         ALuint wf = static_cast<ALuint>(windFilter_);
-        pAlFilterf(wf, AL_LOWPASS_GAIN,   1.0f - windOcclusion_ * 0.42f);
-        pAlFilterf(wf, AL_LOWPASS_GAINHF, 1.0f - windOcclusion_ * 0.82f);
+        // Cozy muffled storm sound inside expedition tent (deep low-pass cut on highs!)
+        float gain   = 1.0f - effOcc * 0.42f - tentShelter_ * 0.20f;
+        float gainHF = 1.0f - effOcc * 0.82f - tentShelter_ * 0.12f;
+        pAlFilterf(wf, AL_LOWPASS_GAIN,   std::clamp(gain, 0.28f, 1.0f));
+        pAlFilterf(wf, AL_LOWPASS_GAINHF, std::clamp(gainHF, 0.05f, 1.0f));
         alSourcei(srcWind3D_, AL_DIRECT_FILTER, static_cast<ALint>(windFilter_));
         alSourcei(srcHowl3D_, AL_DIRECT_FILTER, static_cast<ALint>(windFilter_));
+        alSourcei(srcRain3D_, AL_DIRECT_FILTER, static_cast<ALint>(windFilter_));
     }
+}
+
+void AudioEngine::setInsideTent(bool insideTent) {
+    insideTent_ = insideTent;
 }
 
 void AudioEngine::setCampOcclusion(size_t campIndex, float occlusion01) {
@@ -828,7 +859,16 @@ void AudioEngine::playEventNow(const DelayedEvent& ev) {
 }
 
 void AudioEngine::update(float dt) {
-    if (!initialized_ || delayedEvents_.empty()) return;
+    if (!initialized_) return;
+
+    // RFE 0.5.7: Smoothly blend cozy tent shelter acoustics & soft gas stove hiss
+    float targetShelter = insideTent_ ? 1.0f : 0.0f;
+    tentShelter_ += (targetShelter - tentShelter_) * std::min(1.0f, dt * 4.5f);
+    if (srcStoveHiss_) {
+        alSourcef(srcStoveHiss_, AL_GAIN, tentShelter_ * 0.18f);
+    }
+
+    if (delayedEvents_.empty()) return;
     for (size_t i = 0; i < delayedEvents_.size(); ) {
         delayedEvents_[i].remainingSec -= dt;
         if (delayedEvents_[i].remainingSec <= 0.0f) {
@@ -1046,6 +1086,25 @@ std::vector<int16_t> synthTentZipper(uint32_t seed) {
         float metal = std::sin(kTwoPi * 3150.0f * t) * 0.18f + (nz - lp) * 0.72f;
         buf[i] = std::clamp(metal * teeth * env * 0.85f, -0.95f, 0.95f);
     }
+    return toPcm16(buf);
+}
+
+// RFE 0.5.7: Gentle cozy pressurized butane camp stove hiss (loops softly inside expedition tents)
+std::vector<int16_t> synthStoveHiss(uint32_t seed) {
+    constexpr int kFade = 2205;
+    const int n = kSampleRate * 4 + kFade;
+    std::vector<float> buf(n, 0.0f);
+    float lp1 = 0.0f, lp2 = 0.0f;
+    for (int i = 0; i < n; ++i) {
+        float t = static_cast<float>(i) / static_cast<float>(kSampleRate);
+        float nz = xorshiftNoise(seed);
+        lp1 += 0.24f * (nz - lp1);
+        lp2 += 0.03f * (nz - lp2);
+        float hiss = (lp1 - lp2) * 0.55f + lp2 * 0.45f;
+        float gentleBurn = 0.90f + 0.10f * std::sin(kTwoPi * t * 1.5f);
+        buf[i] = std::clamp(hiss * gentleBurn * 0.42f, -0.95f, 0.95f);
+    }
+    crossfadeLoop(buf, kFade);
     return toPcm16(buf);
 }
 

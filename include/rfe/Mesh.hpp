@@ -33,6 +33,7 @@ public:
     static Mesh createCampStoveAndThermos(const VulkanContext& ctx);
     static Mesh createStoveFlame(const VulkanContext& ctx);
     static Mesh createExpeditionGearPile(const VulkanContext& ctx);
+    static Mesh createTentLantern(const VulkanContext& ctx);
     static Mesh createFlagPole(const VulkanContext& ctx, float height = 2.6f);
     static Mesh createRockBoulder(const VulkanContext& ctx, float radius = 1.2f, uint32_t seed = 42);
 

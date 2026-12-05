@@ -598,6 +598,31 @@ Mesh Mesh::createExpeditionGearPile(const VulkanContext& ctx) {
     return m;
 }
 
+Mesh Mesh::createTentLantern(const VulkanContext& ctx) {
+    std::vector<MeshVertex> verts;
+    std::vector<uint32_t> indices;
+
+    // Hanging LED/gas expedition lantern suspended from tent ceiling apex (origin = ceiling hook y=0)
+    // Housing/cord uses uv.y <= 0.4; glowing warm-amber lantern globe uses uv.y >= 0.6
+    addTubeSegment(verts, indices, {0.0f, 0.0f, 0.0f}, {0.0f, -0.22f, 0.0f}, 0.006f, 5);
+    // Top metal reflector cap
+    addCylinderY(verts, indices, {0.0f, -0.26f, 0.0f}, 0.075f, 0.042f, 0.045f, 12);
+    // Bottom brass battery/gas base
+    addCylinderY(verts, indices, {0.0f, -0.43f, 0.0f}, 0.056f, 0.062f, 0.045f, 12);
+    // Normalize housing UVs into [0.0..0.35] so shader keeps metal cap dark
+    for (auto& v : verts) v.uv.y = 0.2f;
+
+    // Glowing lantern glass globe (y = -0.385 .. -0.260)
+    size_t globeStart = verts.size();
+    addCylinderY(verts, indices, {0.0f, -0.385f, 0.0f}, 0.054f, 0.058f, 0.125f, 12);
+    addEllipsoid(verts, indices, {0.0f, -0.322f, 0.0f}, {0.062f, 0.065f, 0.062f}, 6, 12);
+    for (size_t i = globeStart; i < verts.size(); ++i) verts[i].uv.y = 0.85f;
+
+    Mesh m;
+    m.upload(ctx, verts, indices);
+    return m;
+}
+
 Mesh Mesh::createFlagPole(const VulkanContext& ctx, float height) {
     std::vector<MeshVertex> verts;
     std::vector<uint32_t> indices;

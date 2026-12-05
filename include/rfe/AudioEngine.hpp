@@ -48,6 +48,9 @@ public:
     // RFE 0.5.4: 3D emergency camp audio beacons (auto-active in whiteout/blizzard or manual [B] radio)
     void setCampBeaconIntensity(float intensity01);
 
+    // RFE 0.5.7: Cozy tent interior acoustics (muffles outside blizzard via EFX low-pass + soft gas stove hiss)
+    void setInsideTent(bool insideTent);
+
     // 3D positional one-shot sound triggers
     void triggerFootstepAt(const glm::vec3& worldPos, SurfaceMaterial mat = SurfaceMaterial::Snow);
     void triggerIceAxeAt(const glm::vec3& worldPos);
@@ -69,6 +72,7 @@ public:
     bool isEfxActive() const { return efxActive_; }
     float valleyEnclosure() const { return valleyEnclosure_; }
     float windOcclusion() const { return windOcclusion_; }
+    float tentShelter() const { return tentShelter_; }
     float campBeaconIntensity() const { return campBeaconIntensity_; }
     size_t campEmitterCount() const { return campSources_.size(); }
     size_t pendingDelayedEvents() const { return delayedEvents_.size(); }
@@ -93,6 +97,8 @@ private:
     bool efxActive_ = false;
     float valleyEnclosure_ = 0.35f;
     float windOcclusion_ = 0.0f;
+    float tentShelter_ = 0.0f;
+    bool insideTent_ = false;
     float campBeaconIntensity_ = 0.0f;
     uint32_t reverbEffect_ = 0;
     uint32_t reverbSlot_ = 0;
@@ -110,6 +116,7 @@ private:
     uint32_t bufCampBeacon_ = 0;
     uint32_t bufHeartbeat_ = 0;
     uint32_t bufBreath_ = 0;
+    uint32_t bufStoveHiss_ = 0;
     uint32_t bufFootstep_ = 0;
     uint32_t bufFootstepIce_ = 0;
     uint32_t bufFootstepRock_ = 0;
@@ -128,6 +135,7 @@ private:
     uint32_t srcRain3D_ = 0;
     uint32_t srcHeartbeat_ = 0;
     uint32_t srcBreath_ = 0;
+    uint32_t srcStoveHiss_ = 0;
 
     // One-shot 3D / gear / environmental event sources
     uint32_t srcFootstep_ = 0;
