@@ -209,7 +209,12 @@ void Window::pollEvents(WindowEvents& outEvents, const std::function<void(Key)>&
                 }
                 break;
 
+            case FocusIn:
+                hasFocus_ = true;
+                break;
+
             case FocusOut:
+                hasFocus_ = false;
                 setMouseCaptured(false);
                 std::memset(keys_, 0, sizeof(keys_));
                 std::memset(mouseButtons_, 0, sizeof(mouseButtons_));

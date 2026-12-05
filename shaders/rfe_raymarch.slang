@@ -34,11 +34,11 @@ public float rfeConeTraceShadow(
     const float maxT = 12000.0;
 
     [loop]
-    for (int i = 0; i < 30; ++i) {
+    for (int i = 0; i < 16; ++i) {
         float3 p = worldPos + sunDir * t;
         if (p.y > minElev + elevSpan + 140.0) break;
 
-        float coneRadius = max(12.0, t * coneTanAngle);
+        float coneRadius = max(14.0, t * coneTanAngle);
         float h = rfeSampleDem(heightmap, p.xz, originNorm, worldSize, minElev, elevSpan);
         float clearance = p.y - h;
 
@@ -49,7 +49,7 @@ public float rfeConeTraceShadow(
         visibility = min(visibility, fracVis);
         if (visibility < 0.01) return 0.0;
 
-        t += max(32.0, t * 0.16);
+        t += max(48.0, t * 0.28);
         if (t > maxT) break;
     }
     return visibility;
@@ -76,22 +76,19 @@ public float rfeConeTraceSkyAO(
     float elevSpan
 ) {
     float occ = 0.0;
-    const float2 dirs[6] = {
+    const float2 dirs[4] = {
         float2( 1.0,  0.0),
-        float2( 0.5,  0.866),
-        float2(-0.5,  0.866),
+        float2( 0.0,  1.0),
         float2(-1.0,  0.0),
-        float2(-0.5, -0.866),
-        float2( 0.5, -0.866)
+        float2( 0.0, -1.0)
     };
 
     [unroll]
-    for (int i = 0; i < 6; ++i) {
+    for (int i = 0; i < 4; ++i) {
         float maxHorizon = 0.0;
-        // 3 widening cone steps per direction (90m, 260m, 650m)
-        float dists[3] = {90.0, 260.0, 650.0};
+        float dists[2] = {120.0, 480.0};
         [unroll]
-        for (int s = 0; s < 3; ++s) {
+        for (int s = 0; s < 2; ++s) {
             float d = dists[s];
             float2 sampleXZ = worldPos.xz + dirs[i] * d;
             float h = rfeSampleDem(heightmap, sampleXZ, originNorm, worldSize, minElev, elevSpan);
@@ -100,7 +97,7 @@ public float rfeConeTraceSkyAO(
         }
         occ += clamp(atan(maxHorizon) / 1.570796, 0.0, 0.85);
     }
-    return clamp(1.0 - (occ / 6.0) * 0.92, 0.22, 1.0);
+    return clamp(1.0 - (occ / 4.0) * 0.92, 0.22, 1.0);
 }
 
 public float rfeMiePhase(float cosTheta, float g) {
@@ -122,9 +119,10 @@ public float3 rfeRaymarchVolumetricSun(
     float2 ditherSeed
 ) {
     float marchDist = min(maxDist, 14000.0);
-    const int kSteps = 20;
+    const int kSteps = 10;
     float stepSize = marchDist / float(kSteps);
-    float jitter = 0.5 * stepSize;
+    float dither = frac(52.9829189 * frac(dot(ditherSeed, float2(0.06711056, 0.00583715))));
+    float jitter = dither * stepSize;
 
     float cosTheta = dot(rayDir, sunDir);
     float mie = rfeMiePhase(cosTheta, 0.74);
