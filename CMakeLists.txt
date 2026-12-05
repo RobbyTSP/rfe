@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(RocollyFoxyEngine VERSION 0.4.2 LANGUAGES CXX)
+project(RocollyFoxyEngine VERSION 0.4.3 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -28,7 +28,7 @@ function(rfe_compile_slang_shaders TARGET_NAME OUT_DIR)
             OUTPUT ${OUT_VERT} ${OUT_FRAG}
             COMMAND ${SLANGC_EXECUTABLE} ${SLANG_FILE} -I ${RFE_SHADER_INCLUDE_DIR} -target spirv -entry vertMain -o ${OUT_VERT}
             COMMAND ${SLANGC_EXECUTABLE} ${SLANG_FILE} -target spirv -I ${RFE_SHADER_INCLUDE_DIR} -entry fragMain -o ${OUT_FRAG}
-            DEPENDS ${SLANG_FILE} ${RFE_SHADER_INCLUDE_DIR}/rfe_raymarch.slang ${RFE_SHADER_INCLUDE_DIR}/rfe_clouds.slang ${RFE_SHADER_INCLUDE_DIR}/rfe_universe.slang ${RFE_SHADER_INCLUDE_DIR}/rfe_weather.slang
+            DEPENDS ${SLANG_FILE} ${RFE_SHADER_INCLUDE_DIR}/rfe_raymarch.slang ${RFE_SHADER_INCLUDE_DIR}/rfe_clouds.slang ${RFE_SHADER_INCLUDE_DIR}/rfe_universe.slang ${RFE_SHADER_INCLUDE_DIR}/rfe_weather.slang ${RFE_SHADER_INCLUDE_DIR}/rfe_snow.slang
             COMMENT "[RFE Slang] ${SHADER_NAME}.slang -> SPIR-V"
             VERBATIM
         )
@@ -41,6 +41,7 @@ add_library(rfe_engine STATIC
     src/Logger.cpp
     src/VulkanContext.cpp
     src/Terrain.cpp
+    src/MaterialTextures.cpp
     src/Mesh.cpp
     src/CelestialSystem.cpp
     src/WeatherSystem.cpp
