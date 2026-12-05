@@ -11,7 +11,7 @@ enum class SurfaceMaterial : uint8_t {
     Rock = 2
 };
 
-// RFE Beta 0.5.3: True 3D Spatial OpenAL Soft Audio Engine (HRTF + Doppler + EFX Reverb/Occlusion + Material & Gear SFX)
+// RFE Beta 0.5.4: True 3D Spatial OpenAL Soft Audio Engine (HRTF + Doppler + EFX Reverb/Occlusion + 331m/s Delayed Events & Beacons)
 class AudioEngine {
 public:
     AudioEngine() = default;
@@ -23,11 +23,14 @@ public:
     bool init();
     void shutdown();
 
+    // RFE 0.5.4: Advances 331.3 m/s acoustic propagation queue (glacier cracks, avalanches, thunder)
+    void update(float dt);
+
     // Updates 3D OpenAL listener transform (HRTF orientation & Doppler velocity)
     void setListener(const glm::vec3& pos, const glm::vec3& vel,
                      const glm::vec3& forward, const glm::vec3& up);
 
-    // Registers a persistent 3D spatial camp emitter (flapping expedition tents in wind)
+    // Registers a persistent 3D spatial camp emitter (flapping expedition tents + emergency radio beacon)
     void registerCampEmitter(const glm::vec3& worldPos);
     void clearCampEmitters();
 
@@ -42,10 +45,16 @@ public:
     void setWindOcclusion(float occlusion01);
     void setCampOcclusion(size_t campIndex, float occlusion01);
 
+    // RFE 0.5.4: 3D emergency camp audio beacons (auto-active in whiteout/blizzard or manual [B] radio)
+    void setCampBeaconIntensity(float intensity01);
+
     // 3D positional one-shot sound triggers
     void triggerFootstepAt(const glm::vec3& worldPos, SurfaceMaterial mat = SurfaceMaterial::Snow);
     void triggerIceAxeAt(const glm::vec3& worldPos);
-    void triggerThunderAt(const glm::vec3& worldPos);
+    void triggerThunderAt(const glm::vec3& worldPos, bool useSoundDelay = true);
+    void triggerGlacierCrackAt(const glm::vec3& worldPos);
+    void triggerAvalancheAt(const glm::vec3& worldPos);
+    void triggerRadioClick();
     void triggerO2Mask();
     void triggerThermos();
 
@@ -59,9 +68,23 @@ public:
     bool isEfxActive() const { return efxActive_; }
     float valleyEnclosure() const { return valleyEnclosure_; }
     float windOcclusion() const { return windOcclusion_; }
+    float campBeaconIntensity() const { return campBeaconIntensity_; }
     size_t campEmitterCount() const { return campSources_.size(); }
+    size_t pendingDelayedEvents() const { return delayedEvents_.size(); }
 
 private:
+    struct DelayedEvent {
+        float remainingSec = 0.0f;
+        glm::vec3 worldPos{0.0f};
+        uint32_t buffer = 0;
+        float gain = 1.0f;
+        float pitch = 1.0f;
+        float refDist = 120.0f;
+        float maxDist = 4000.0f;
+        float rolloff = 0.45f;
+        bool useThunderSrc = false;
+    };
+
     void* device_ = nullptr;   // ALCdevice*
     void* context_ = nullptr;  // ALCcontext*
     bool initialized_ = false;
@@ -69,6 +92,7 @@ private:
     bool efxActive_ = false;
     float valleyEnclosure_ = 0.35f;
     float windOcclusion_ = 0.0f;
+    float campBeaconIntensity_ = 0.0f;
     uint32_t reverbEffect_ = 0;
     uint32_t reverbSlot_ = 0;
     uint32_t windFilter_ = 0;
@@ -82,6 +106,7 @@ private:
     uint32_t bufWindHowl_ = 0;
     uint32_t bufRain_ = 0;
     uint32_t bufTentFlap_ = 0;
+    uint32_t bufCampBeacon_ = 0;
     uint32_t bufHeartbeat_ = 0;
     uint32_t bufBreath_ = 0;
     uint32_t bufFootstep_ = 0;
@@ -89,6 +114,9 @@ private:
     uint32_t bufFootstepRock_ = 0;
     uint32_t bufIceAxe_ = 0;
     uint32_t bufThunder_ = 0;
+    uint32_t bufGlacierCrack_ = 0;
+    uint32_t bufAvalanche_ = 0;
+    uint32_t bufRadioClick_ = 0;
     uint32_t bufO2Mask_ = 0;
     uint32_t bufThermos_ = 0;
 
@@ -99,18 +127,24 @@ private:
     uint32_t srcHeartbeat_ = 0;
     uint32_t srcBreath_ = 0;
 
-    // One-shot 3D / gear sources
+    // One-shot 3D / gear / environmental event sources
     uint32_t srcFootstep_ = 0;
     uint32_t srcIceAxe_ = 0;
     uint32_t srcThunder_ = 0;
+    uint32_t srcEventA_ = 0;
+    uint32_t srcEventB_ = 0;
+    bool useEventB_ = false;
     uint32_t srcGear_ = 0;
 
-    // Persistent 3D world-space camp tent emitters + per-camp occlusion filters
+    // Persistent 3D world-space camp tent emitters + emergency beacons + per-camp occlusion filters
     std::vector<uint32_t> campSources_;
+    std::vector<uint32_t> campBeaconSources_;
     std::vector<uint32_t> campFilters_;
+    std::vector<DelayedEvent> delayedEvents_;
 
     float nextRandF();
     uint32_t createMonoBuffer(const std::vector<int16_t>& samples, int sampleRate);
+    void playEventNow(const DelayedEvent& ev);
 };
 
 } // namespace rfe

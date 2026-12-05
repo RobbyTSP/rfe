@@ -307,6 +307,97 @@ std::vector<int16_t> synthThunder(uint32_t seed) {
     return toPcm16(buf);
 }
 
+// RFE 0.5.4: Distant glacial crevasse fracture snap + deep resonant ice-shelf groan (~1.85s)
+std::vector<int16_t> synthGlacierCrack(uint32_t seed) {
+    const int n = static_cast<int>(kSampleRate * 1.85f);
+    std::vector<float> buf(n, 0.0f);
+    float lp = 0.0f;
+    for (int i = 0; i < n; ++i) {
+        float t = static_cast<float>(i) / static_cast<float>(kSampleRate);
+        float nz = xorshiftNoise(seed);
+        lp += 0.018f * (nz - lp);
+        // Sharp whip-crack fracture impulse + secondary stress snaps
+        float snap1 = (nz - lp) * std::exp(-t * 28.0f) * 0.95f;
+        float snap2 = (t > 0.14f) ? (nz - lp) * std::exp(-(t - 0.14f) * 34.0f) * 0.65f : 0.0f;
+        // Deep resonant ice-column pitch-drop groan (140Hz -> 55Hz)
+        float freq = 55.0f + 95.0f * std::exp(-t * 2.2f);
+        float groan = std::sin(kTwoPi * freq * t) * std::exp(-t * 1.85f) * 0.55f;
+        // High crystalline ice-ring harmonics
+        float crystal = std::sin(kTwoPi * 2180.0f * t) * std::exp(-t * 11.0f) * 0.25f;
+        buf[i] = std::clamp(snap1 + snap2 + groan + crystal + lp * std::exp(-t * 2.4f) * 0.6f, -0.98f, 0.98f);
+    }
+    return toPcm16(buf);
+}
+
+// RFE 0.5.4: Distant Himalayan avalanche cascade — deep rolling snow/ice rumble (~6.0s)
+std::vector<int16_t> synthAvalanche(uint32_t seed) {
+    const int n = static_cast<int>(kSampleRate * 6.0f);
+    std::vector<float> buf(n, 0.0f);
+    float lp1 = 0.0f, lp2 = 0.0f, lp3 = 0.0f;
+    for (int i = 0; i < n; ++i) {
+        float t = static_cast<float>(i) / static_cast<float>(kSampleRate);
+        float nz = xorshiftNoise(seed);
+        lp1 += 0.032f * (nz - lp1);
+        lp2 += 0.010f * (lp1 - lp2);
+        lp3 += 0.004f * (lp2 - lp3);
+        // Swells up as the slab breaks loose, rolls down the couloir, then settles
+        float rise = std::min(1.0f, t / 1.15f);
+        float tail = std::exp(-std::max(0.0f, t - 2.0f) * 0.62f);
+        float surge = 0.72f + 0.28f * std::sin(t * 2.7f) * std::cos(t * 1.3f + 0.6f);
+        float debris = (lp1 - lp2) * 1.35f + lp3 * 4.4f;
+        buf[i] = std::clamp(debris * rise * tail * surge, -0.98f, 0.98f);
+    }
+    return toPcm16(buf);
+}
+
+// RFE 0.5.4: 3D Emergency Camp Radio Transponder Beacon (3.2s loop: crisp twin-beep + faint VHF carrier)
+std::vector<int16_t> synthCampBeacon(uint32_t seed) {
+    constexpr int kFade = 1102;
+    const int n = static_cast<int>(kSampleRate * 3.2f) + kFade;
+    std::vector<float> buf(n, 0.0f);
+    float lp = 0.0f;
+    for (int i = 0; i < n; ++i) {
+        float t = static_cast<float>(i) / static_cast<float>(kSampleRate);
+        float cyc = std::fmod(t, 3.2f);
+        float nz = xorshiftNoise(seed);
+        lp += 0.25f * (nz - lp);
+        auto pulseEnv = [](float x, float start, float dur) -> float {
+            if (x < start || x > start + dur) return 0.0f;
+            float u = (x - start) / dur;
+            float a = std::min(1.0f, u / 0.12f);
+            float r = std::min(1.0f, (1.0f - u) / 0.16f);
+            return a * r;
+        };
+        float p1 = pulseEnv(cyc, 0.10f, 0.13f);
+        float p2 = pulseEnv(cyc, 0.30f, 0.13f);
+        float env = std::max(p1, p2);
+        // 1840 Hz rescue transponder tone with gentle 2nd harmonic + tiny squelch tail
+        float tone = (std::sin(kTwoPi * 1840.0f * t) * 0.78f
+                    + std::sin(kTwoPi * 3680.0f * t) * 0.12f) * env;
+        float squelch = pulseEnv(cyc, 0.07f, 0.44f) * (nz - lp) * 0.07f;
+        buf[i] = std::clamp(tone * 0.72f + squelch, -0.95f, 0.95f);
+    }
+    crossfadeLoop(buf, kFade);
+    return toPcm16(buf);
+}
+
+// RFE 0.5.4: Handheld VHF Emergency Radio PTT click + short static burst ([B])
+std::vector<int16_t> synthRadioClick(uint32_t seed) {
+    const int n = static_cast<int>(kSampleRate * 0.32f);
+    std::vector<float> buf(n, 0.0f);
+    float lp = 0.0f;
+    for (int i = 0; i < n; ++i) {
+        float t = static_cast<float>(i) / static_cast<float>(kSampleRate);
+        float nz = xorshiftNoise(seed);
+        lp += 0.32f * (nz - lp);
+        float click = std::sin(kTwoPi * 1450.0f * t) * std::exp(-t * 65.0f) * 0.45f;
+        float burst = (nz - lp) * std::min(1.0f, t / 0.02f) * std::exp(-std::max(0.0f, t - 0.09f) * 14.0f) * 0.40f;
+        float roger = (t > 0.14f && t < 0.24f) ? std::sin(kTwoPi * 1950.0f * t) * 0.28f : 0.0f;
+        buf[i] = std::clamp(click + burst + roger, -0.95f, 0.95f);
+    }
+    return toPcm16(buf);
+}
+
 } // namespace
 
 AudioEngine::~AudioEngine() { shutdown(); }
@@ -368,6 +459,7 @@ bool AudioEngine::init() {
     bufWindHowl_     = createMonoBuffer(synthWindHowl(0x55667788u), kSampleRate);
     bufRain_         = createMonoBuffer(synthRain(0x99AABBCCu), kSampleRate);
     bufTentFlap_     = createMonoBuffer(synthTentFlap(0xDDEEFF11u), kSampleRate);
+    bufCampBeacon_   = createMonoBuffer(synthCampBeacon(0xBEEF1234u), kSampleRate);
     bufHeartbeat_    = createMonoBuffer(synthHeartbeat(), kSampleRate);
     bufBreath_       = createMonoBuffer(synthBreath(0x77119933u), kSampleRate);
     bufFootstep_     = createMonoBuffer(synthFootstepSnow(0x2468ACE0u), kSampleRate);
@@ -375,6 +467,9 @@ bool AudioEngine::init() {
     bufFootstepRock_ = createMonoBuffer(synthFootstepRock(0x27182818u), kSampleRate);
     bufIceAxe_       = createMonoBuffer(synthIceAxe(0x13579BDFu), kSampleRate);
     bufThunder_      = createMonoBuffer(synthThunder(0xCAFEBABEu), kSampleRate);
+    bufGlacierCrack_ = createMonoBuffer(synthGlacierCrack(0x88442211u), kSampleRate);
+    bufAvalanche_    = createMonoBuffer(synthAvalanche(0x55AA33CCu), kSampleRate);
+    bufRadioClick_   = createMonoBuffer(synthRadioClick(0x10203040u), kSampleRate);
     bufO2Mask_       = createMonoBuffer(synthO2Mask(0x42424242u), kSampleRate);
     bufThermos_      = createMonoBuffer(synthThermos(0x77777777u), kSampleRate);
 
@@ -413,6 +508,8 @@ bool AudioEngine::init() {
     srcFootstep_ = makeOneShotSrc(bufFootstep_, 1.5f, 25.0f, 1.0f);
     srcIceAxe_   = makeOneShotSrc(bufIceAxe_,   2.0f, 40.0f, 1.0f);
     srcThunder_  = makeOneShotSrc(bufThunder_, 180.0f, 4000.0f, 0.35f);
+    srcEventA_   = makeOneShotSrc(bufGlacierCrack_, 120.0f, 3500.0f, 0.45f);
+    srcEventB_   = makeOneShotSrc(bufAvalanche_,    160.0f, 4200.0f, 0.40f);
     {
         ALuint gs = 0;
         alGenSources(1, &gs);
@@ -450,7 +547,7 @@ bool AudioEngine::init() {
                 efxActive_ = true;
 
                 // Route 3D world sources into the Himalayan mountain reverb slot (heartbeat & breath stay dry!)
-                ALuint worldSrcs[] = {srcWind3D_, srcHowl3D_, srcFootstep_, srcIceAxe_, srcThunder_};
+                ALuint worldSrcs[] = {srcWind3D_, srcHowl3D_, srcFootstep_, srcIceAxe_, srcThunder_, srcEventA_, srcEventB_};
                 for (ALuint s : worldSrcs) {
                     if (s) alSource3i(s, AL_AUXILIARY_SEND_FILTER, static_cast<ALint>(reverbSlot_), 0, AL_FILTER_NULL);
                 }
@@ -480,9 +577,11 @@ bool AudioEngine::init() {
 
 void AudioEngine::shutdown() {
     if (!initialized_) return;
+    delayedEvents_.clear();
     clearCampEmitters();
 
-    ALuint srcs[] = {srcWind3D_, srcHowl3D_, srcRain3D_, srcHeartbeat_, srcBreath_, srcFootstep_, srcIceAxe_, srcThunder_, srcGear_};
+    ALuint srcs[] = {srcWind3D_, srcHowl3D_, srcRain3D_, srcHeartbeat_, srcBreath_,
+                     srcFootstep_, srcIceAxe_, srcThunder_, srcEventA_, srcEventB_, srcGear_};
     for (ALuint s : srcs) {
         if (s) {
             alSourceStop(s);
@@ -493,7 +592,8 @@ void AudioEngine::shutdown() {
             alDeleteSources(1, &s);
         }
     }
-    srcWind3D_ = srcHowl3D_ = srcRain3D_ = srcHeartbeat_ = srcBreath_ = srcFootstep_ = srcIceAxe_ = srcThunder_ = srcGear_ = 0;
+    srcWind3D_ = srcHowl3D_ = srcRain3D_ = srcHeartbeat_ = srcBreath_ = 0;
+    srcFootstep_ = srcIceAxe_ = srcThunder_ = srcEventA_ = srcEventB_ = srcGear_ = 0;
 
     if (efxActive_) {
         ALuint wf = static_cast<ALuint>(windFilter_);
@@ -512,14 +612,16 @@ void AudioEngine::shutdown() {
     }
 
     ALuint bufs[] = {
-        bufWindLow_, bufWindHowl_, bufRain_, bufTentFlap_, bufHeartbeat_, bufBreath_,
-        bufFootstep_, bufFootstepIce_, bufFootstepRock_, bufIceAxe_, bufThunder_, bufO2Mask_, bufThermos_
+        bufWindLow_, bufWindHowl_, bufRain_, bufTentFlap_, bufCampBeacon_, bufHeartbeat_, bufBreath_,
+        bufFootstep_, bufFootstepIce_, bufFootstepRock_, bufIceAxe_, bufThunder_,
+        bufGlacierCrack_, bufAvalanche_, bufRadioClick_, bufO2Mask_, bufThermos_
     };
     for (ALuint b : bufs) {
         if (b) alDeleteBuffers(1, &b);
     }
-    bufWindLow_ = bufWindHowl_ = bufRain_ = bufTentFlap_ = bufHeartbeat_ = bufBreath_ = 0;
-    bufFootstep_ = bufFootstepIce_ = bufFootstepRock_ = bufIceAxe_ = bufThunder_ = bufO2Mask_ = bufThermos_ = 0;
+    bufWindLow_ = bufWindHowl_ = bufRain_ = bufTentFlap_ = bufCampBeacon_ = bufHeartbeat_ = bufBreath_ = 0;
+    bufFootstep_ = bufFootstepIce_ = bufFootstepRock_ = bufIceAxe_ = bufThunder_ = 0;
+    bufGlacierCrack_ = bufAvalanche_ = bufRadioClick_ = bufO2Mask_ = bufThermos_ = 0;
 
     alcMakeContextCurrent(nullptr);
     if (context_) {
@@ -558,10 +660,29 @@ void AudioEngine::registerCampEmitter(const glm::vec3& worldPos) {
     alSourcef(s, AL_ROLLOFF_FACTOR, 1.35f);
     alSourcef(s, AL_GAIN, 0.35f);
     alSourcef(s, AL_PITCH, 0.92f + nextRandF() * 0.16f);
+
+    // RFE 0.5.4: Paired 3D emergency camp audio beacon (long-range audible guide in whiteout blizzards)
+    ALuint bs = 0;
+    if (bufCampBeacon_) {
+        alGenSources(1, &bs);
+        alSourcei(bs, AL_BUFFER, static_cast<ALint>(bufCampBeacon_));
+        alSourcei(bs, AL_LOOPING, AL_TRUE);
+        alSourcei(bs, AL_SOURCE_RELATIVE, AL_FALSE);
+        alSource3f(bs, AL_POSITION, worldPos.x, worldPos.y + 2.2f, worldPos.z);
+        alSourcef(bs, AL_REFERENCE_DISTANCE, 24.0f);
+        alSourcef(bs, AL_MAX_DISTANCE, 950.0f);
+        alSourcef(bs, AL_ROLLOFF_FACTOR, 0.72f);
+        alSourcef(bs, AL_GAIN, 0.0f);
+        // Distinct pitch & phase offset per camp so simultaneous beacons never phase-lock
+        alSourcef(bs, AL_PITCH, 0.92f + static_cast<float>(campSources_.size() % 5) * 0.045f);
+        alSourcef(bs, AL_SEC_OFFSET, std::fmod(static_cast<float>(campSources_.size()) * 0.73f, 3.1f));
+    }
+
     uint32_t cf = 0;
     if (efxActive_) {
         if (reverbSlot_) {
             alSource3i(s, AL_AUXILIARY_SEND_FILTER, static_cast<ALint>(reverbSlot_), 0, AL_FILTER_NULL);
+            if (bs) alSource3i(bs, AL_AUXILIARY_SEND_FILTER, static_cast<ALint>(reverbSlot_), 0, AL_FILTER_NULL);
         }
         ALuint flt = 0;
         pAlGenFilters(1, &flt);
@@ -570,11 +691,14 @@ void AudioEngine::registerCampEmitter(const glm::vec3& worldPos) {
             pAlFilterf(flt, AL_LOWPASS_GAIN, 1.0f);
             pAlFilterf(flt, AL_LOWPASS_GAINHF, 1.0f);
             alSourcei(s, AL_DIRECT_FILTER, static_cast<ALint>(flt));
+            if (bs) alSourcei(bs, AL_DIRECT_FILTER, static_cast<ALint>(flt));
             cf = static_cast<uint32_t>(flt);
         }
     }
     alSourcePlay(s);
+    if (bs) alSourcePlay(bs);
     campSources_.push_back(static_cast<uint32_t>(s));
+    campBeaconSources_.push_back(static_cast<uint32_t>(bs));
     campFilters_.push_back(cf);
 }
 
@@ -620,19 +744,37 @@ void AudioEngine::setCampOcclusion(size_t campIndex, float occlusion01) {
     pAlFilterf(static_cast<ALuint>(cf), AL_LOWPASS_GAIN,   1.0f - occ * 0.55f);
     pAlFilterf(static_cast<ALuint>(cf), AL_LOWPASS_GAINHF, 1.0f - occ * 0.88f);
     alSourcei(campSources_[campIndex], AL_DIRECT_FILTER, static_cast<ALint>(cf));
+    if (campIndex < campBeaconSources_.size() && campBeaconSources_[campIndex]) {
+        alSourcei(campBeaconSources_[campIndex], AL_DIRECT_FILTER, static_cast<ALint>(cf));
+    }
+}
+
+void AudioEngine::setCampBeaconIntensity(float intensity01) {
+    if (!initialized_) return;
+    float target = std::clamp(intensity01, 0.0f, 1.0f);
+    campBeaconIntensity_ += (target - campBeaconIntensity_) * 0.15f;
+    float gain = campBeaconIntensity_ * 0.58f;
+    for (uint32_t bs : campBeaconSources_) {
+        if (bs) alSourcef(bs, AL_GAIN, gain);
+    }
 }
 
 void AudioEngine::clearCampEmitters() {
-    for (uint32_t s : campSources_) {
-        if (s) {
-            alSourceStop(s);
-            if (efxActive_) {
-                alSourcei(s, AL_DIRECT_FILTER, AL_FILTER_NULL);
-                alSource3i(s, AL_AUXILIARY_SEND_FILTER, AL_EFFECTSLOT_NULL, 0, AL_FILTER_NULL);
+    auto stopAndDelete = [&](std::vector<uint32_t>& list) {
+        for (uint32_t s : list) {
+            if (s) {
+                alSourceStop(s);
+                if (efxActive_) {
+                    alSourcei(s, AL_DIRECT_FILTER, AL_FILTER_NULL);
+                    alSource3i(s, AL_AUXILIARY_SEND_FILTER, AL_EFFECTSLOT_NULL, 0, AL_FILTER_NULL);
+                }
+                alDeleteSources(1, &s);
             }
-            alDeleteSources(1, &s);
         }
-    }
+        list.clear();
+    };
+    stopAndDelete(campSources_);
+    stopAndDelete(campBeaconSources_);
     if (efxActive_) {
         for (uint32_t f : campFilters_) {
             if (f) {
@@ -641,8 +783,41 @@ void AudioEngine::clearCampEmitters() {
             }
         }
     }
-    campSources_.clear();
     campFilters_.clear();
+}
+
+void AudioEngine::playEventNow(const DelayedEvent& ev) {
+    if (!initialized_ || !ev.buffer) return;
+    uint32_t src = 0;
+    if (ev.useThunderSrc) {
+        src = srcThunder_;
+    } else {
+        src = useEventB_ ? srcEventB_ : srcEventA_;
+        useEventB_ = !useEventB_;
+    }
+    if (!src) return;
+    alSourceStop(src);
+    alSourcei(src, AL_BUFFER, static_cast<ALint>(ev.buffer));
+    alSource3f(src, AL_POSITION, ev.worldPos.x, ev.worldPos.y, ev.worldPos.z);
+    alSourcef(src, AL_REFERENCE_DISTANCE, ev.refDist);
+    alSourcef(src, AL_MAX_DISTANCE, ev.maxDist);
+    alSourcef(src, AL_ROLLOFF_FACTOR, ev.rolloff);
+    alSourcef(src, AL_GAIN, ev.gain);
+    alSourcef(src, AL_PITCH, ev.pitch);
+    alSourcePlay(src);
+}
+
+void AudioEngine::update(float dt) {
+    if (!initialized_ || delayedEvents_.empty()) return;
+    for (size_t i = 0; i < delayedEvents_.size(); ) {
+        delayedEvents_[i].remainingSec -= dt;
+        if (delayedEvents_[i].remainingSec <= 0.0f) {
+            playEventNow(delayedEvents_[i]);
+            delayedEvents_.erase(delayedEvents_.begin() + static_cast<std::ptrdiff_t>(i));
+        } else {
+            ++i;
+        }
+    }
 }
 
 void AudioEngine::setState(float altitudeM, float speedMs, float oxygenPct, bool wingsuit,
@@ -745,13 +920,73 @@ void AudioEngine::triggerIceAxeAt(const glm::vec3& worldPos) {
     alSourcePlay(srcIceAxe_);
 }
 
-void AudioEngine::triggerThunderAt(const glm::vec3& worldPos) {
-    if (!initialized_ || !srcThunder_) return;
-    alSourceStop(srcThunder_);
-    alSource3f(srcThunder_, AL_POSITION, worldPos.x, worldPos.y, worldPos.z);
-    alSourcef(srcThunder_, AL_GAIN, 0.95f);
-    alSourcef(srcThunder_, AL_PITCH, 0.85f + nextRandF() * 0.22f);
-    alSourcePlay(srcThunder_);
+void AudioEngine::triggerThunderAt(const glm::vec3& worldPos, bool useSoundDelay) {
+    if (!initialized_ || !srcThunder_ || !bufThunder_) return;
+    DelayedEvent ev;
+    ev.worldPos = worldPos;
+    ev.buffer = bufThunder_;
+    ev.gain = 0.95f;
+    ev.pitch = 0.85f + nextRandF() * 0.22f;
+    ev.refDist = 180.0f;
+    ev.maxDist = 4000.0f;
+    ev.rolloff = 0.35f;
+    ev.useThunderSrc = true;
+    if (useSoundDelay) {
+        float dist = glm::distance(listenerPos_, worldPos);
+        ev.remainingSec = std::clamp(dist / 331.3f, 0.0f, 10.0f);
+        if (ev.remainingSec > 0.05f && delayedEvents_.size() < 16) {
+            delayedEvents_.push_back(ev);
+            return;
+        }
+    }
+    playEventNow(ev);
+}
+
+void AudioEngine::triggerGlacierCrackAt(const glm::vec3& worldPos) {
+    if (!initialized_ || !bufGlacierCrack_) return;
+    DelayedEvent ev;
+    ev.worldPos = worldPos;
+    ev.buffer = bufGlacierCrack_;
+    ev.gain = 0.82f;
+    ev.pitch = 0.88f + nextRandF() * 0.24f;
+    ev.refDist = 120.0f;
+    ev.maxDist = 3200.0f;
+    ev.rolloff = 0.45f;
+    float dist = glm::distance(listenerPos_, worldPos);
+    ev.remainingSec = std::clamp(dist / 331.3f, 0.0f, 10.0f);
+    if (ev.remainingSec > 0.05f && delayedEvents_.size() < 16) {
+        delayedEvents_.push_back(ev);
+    } else {
+        playEventNow(ev);
+    }
+}
+
+void AudioEngine::triggerAvalancheAt(const glm::vec3& worldPos) {
+    if (!initialized_ || !bufAvalanche_) return;
+    DelayedEvent ev;
+    ev.worldPos = worldPos;
+    ev.buffer = bufAvalanche_;
+    ev.gain = 0.92f;
+    ev.pitch = 0.86f + nextRandF() * 0.22f;
+    ev.refDist = 180.0f;
+    ev.maxDist = 4200.0f;
+    ev.rolloff = 0.38f;
+    float dist = glm::distance(listenerPos_, worldPos);
+    ev.remainingSec = std::clamp(dist / 331.3f, 0.0f, 12.0f);
+    if (ev.remainingSec > 0.05f && delayedEvents_.size() < 16) {
+        delayedEvents_.push_back(ev);
+    } else {
+        playEventNow(ev);
+    }
+}
+
+void AudioEngine::triggerRadioClick() {
+    if (!initialized_ || !srcGear_ || !bufRadioClick_) return;
+    alSourceStop(srcGear_);
+    alSourcei(srcGear_, AL_BUFFER, static_cast<ALint>(bufRadioClick_));
+    alSourcef(srcGear_, AL_GAIN, 0.65f);
+    alSourcef(srcGear_, AL_PITCH, 0.98f + nextRandF() * 0.04f);
+    alSourcePlay(srcGear_);
 }
 
 void AudioEngine::triggerFootstep() {
