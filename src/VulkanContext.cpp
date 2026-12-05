@@ -49,7 +49,6 @@ void VulkanContext::shutdown() {
         if (descriptorPool_) vkDestroyDescriptorPool(device_, descriptorPool_, nullptr);
         for (int i = 0; i < kMaxFramesInFlight; ++i) {
             if (i < (int)imageAvailSems_.size() && imageAvailSems_[i]) vkDestroySemaphore(device_, imageAvailSems_[i], nullptr);
-            if (i < (int)renderDoneSems_.size() && renderDoneSems_[i]) vkDestroySemaphore(device_, renderDoneSems_[i], nullptr);
             if (i < (int)inFlightFences_.size() && inFlightFences_[i]) vkDestroyFence(device_, inFlightFences_[i], nullptr);
         }
         if (commandPool_) vkDestroyCommandPool(device_, commandPool_, nullptr);
@@ -201,6 +200,7 @@ bool VulkanContext::createSwapchain() {
 
     uint32_t fmtCount = 0;
     vkGetPhysicalDeviceSurfaceFormatsKHR(physDevice_, surface_, &fmtCount, nullptr);
+    if (fmtCount == 0) return false;
     std::vector<VkSurfaceFormatKHR> fmts(fmtCount);
     vkGetPhysicalDeviceSurfaceFormatsKHR(physDevice_, surface_, &fmtCount, fmts.data());
 
@@ -221,6 +221,7 @@ bool VulkanContext::createSwapchain() {
         swapExtent_.width = std::clamp(w, caps.minImageExtent.width, caps.maxImageExtent.width);
         swapExtent_.height = std::clamp(h, caps.minImageExtent.height, caps.maxImageExtent.height);
     }
+    if (swapExtent_.width == 0 || swapExtent_.height == 0) return false;
 
     uint32_t imgCount = caps.minImageCount + 1;
     if (caps.maxImageCount > 0 && imgCount > caps.maxImageCount) imgCount = caps.maxImageCount;
@@ -272,6 +273,14 @@ bool VulkanContext::createSwapchain() {
         vci.subresourceRange.levelCount = 1;
         vci.subresourceRange.layerCount = 1;
         if (vkCreateImageView(device_, &vci, nullptr, &swapViews_[i]) != VK_SUCCESS) return false;
+    }
+
+    // One render-finished semaphore per swapchain image (avoids VUID-vkQueueSubmit-pSignalSemaphores-00067)
+    renderDoneSems_.resize(imgCount, VK_NULL_HANDLE);
+    VkSemaphoreCreateInfo sci{};
+    sci.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+    for (size_t i = 0; i < imgCount; ++i) {
+        if (vkCreateSemaphore(device_, &sci, nullptr, &renderDoneSems_[i]) != VK_SUCCESS) return false;
     }
     return true;
 }
@@ -346,8 +355,13 @@ bool VulkanContext::createRenderPass() {
     VkSubpassDependency dep{};
     dep.srcSubpass = VK_SUBPASS_EXTERNAL;
     dep.dstSubpass = 0;
-    dep.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
-    dep.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
+    dep.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+                     | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT
+                     | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+    dep.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+                     | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT
+                     | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+    dep.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
     dep.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
 
     VkAttachmentDescription atts[] = {colorAtt, depthAtt};
@@ -397,17 +411,17 @@ bool VulkanContext::createCommandPoolAndBuffers() {
 }
 
 bool VulkanContext::createSyncObjects() {
-    imageAvailSems_.resize(kMaxFramesInFlight);
-    renderDoneSems_.resize(kMaxFramesInFlight);
-    inFlightFences_.resize(kMaxFramesInFlight);
+    imageAvailSems_.resize(kMaxFramesInFlight, VK_NULL_HANDLE);
+    inFlightFences_.resize(kMaxFramesInFlight, VK_NULL_HANDLE);
 
-    VkSemaphoreCreateInfo sci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-    VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    VkSemaphoreCreateInfo sci{};
+    sci.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+    VkFenceCreateInfo fci{};
+    fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
     fci.flags = VK_FENCE_CREATE_SIGNALED_BIT;
 
     for (int i = 0; i < kMaxFramesInFlight; ++i) {
         if (vkCreateSemaphore(device_, &sci, nullptr, &imageAvailSems_[i]) != VK_SUCCESS ||
-            vkCreateSemaphore(device_, &sci, nullptr, &renderDoneSems_[i]) != VK_SUCCESS ||
             vkCreateFence(device_, &fci, nullptr, &inFlightFences_[i]) != VK_SUCCESS) {
             return false;
         }
@@ -437,6 +451,10 @@ void VulkanContext::cleanupSwapchain() {
     if (depthMemory_) vkFreeMemory(device_, depthMemory_, nullptr);
     depthView_ = VK_NULL_HANDLE; depthImage_ = VK_NULL_HANDLE; depthMemory_ = VK_NULL_HANDLE;
 
+    for (auto s : renderDoneSems_) {
+        if (s) vkDestroySemaphore(device_, s, nullptr);
+    }
+    renderDoneSems_.clear();
     for (auto v : swapViews_) vkDestroyImageView(device_, v, nullptr);
     swapViews_.clear();
     if (swapchain_) vkDestroySwapchainKHR(device_, swapchain_, nullptr);
@@ -449,18 +467,26 @@ void VulkanContext::recreateSwapchain() {
     }
     vkDeviceWaitIdle(device_);
     cleanupSwapchain();
-    createSwapchain();
-    createDepthResources();
+    if (!createSwapchain()) return;
+    if (!createDepthResources()) return;
     createFramebuffers();
 }
 
 bool VulkanContext::beginFrame(uint32_t& outImageIndex, VkCommandBuffer& outCmd) {
+    if (swapchain_ == VK_NULL_HANDLE || framebuffers_.empty()) {
+        recreateSwapchain();
+        return false;
+    }
     vkWaitForFences(device_, 1, &inFlightFences_[currentFrame_], VK_TRUE, UINT64_MAX);
     VkResult res = vkAcquireNextImageKHR(device_, swapchain_, UINT64_MAX, imageAvailSems_[currentFrame_], VK_NULL_HANDLE, &outImageIndex);
     if (res == VK_ERROR_OUT_OF_DATE_KHR) {
         recreateSwapchain();
         return false;
     }
+    if (res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR) {
+        return false;
+    }
+    if (outImageIndex >= framebuffers_.size()) return false;
     vkResetFences(device_, 1, &inFlightFences_[currentFrame_]);
 
     outCmd = commandBuffers_[currentFrame_];
@@ -512,13 +538,14 @@ void VulkanContext::endFrame(uint32_t imageIndex) {
     si.commandBufferCount = 1;
     si.pCommandBuffers = &cmd;
     si.signalSemaphoreCount = 1;
-    si.pSignalSemaphores = &renderDoneSems_[currentFrame_];
+    si.pSignalSemaphores = &renderDoneSems_[imageIndex];
 
     vkQueueSubmit(graphicsQueue_, 1, &si, inFlightFences_[currentFrame_]);
 
-    VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+    VkPresentInfoKHR pi{};
+    pi.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
     pi.waitSemaphoreCount = 1;
-    pi.pWaitSemaphores = &renderDoneSems_[currentFrame_];
+    pi.pWaitSemaphores = &renderDoneSems_[imageIndex];
     pi.swapchainCount = 1;
     pi.pSwapchains = &swapchain_;
     pi.pImageIndices = &imageIndex;
@@ -852,10 +879,15 @@ bool VulkanContext::createTexture2D_R16(uint32_t w, uint32_t h, const uint16_t* 
 
     VkDeviceSize size = static_cast<VkDeviceSize>(w) * h * sizeof(uint16_t);
     Buffer staging;
-    createBuffer(size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, staging);
+    if (!createBuffer(size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, staging)) {
+        return false;
+    }
     void* mapped = nullptr;
-    vkMapMemory(device_, staging.memory, 0, size, 0, &mapped);
+    if (vkMapMemory(device_, staging.memory, 0, size, 0, &mapped) != VK_SUCCESS || !mapped) {
+        destroyBuffer(staging);
+        return false;
+    }
     std::memcpy(mapped, r16Data, static_cast<size_t>(size));
     vkUnmapMemory(device_, staging.memory);
 
@@ -889,6 +921,8 @@ bool VulkanContext::createTexture2D_R16(uint32_t w, uint32_t h, const uint16_t* 
 }
 
 void VulkanContext::updateTexture2D(Texture2D& tex, uint32_t w, uint32_t h, const void* rgbaData) const {
+    if (!rgbaData || w == 0 || h == 0) return;
+    waitIdle();
     if (w != tex.width || h != tex.height) {
         destroyTexture2D(tex);
         createTexture2D(w, h, rgbaData, tex);
@@ -896,10 +930,15 @@ void VulkanContext::updateTexture2D(Texture2D& tex, uint32_t w, uint32_t h, cons
     }
     VkDeviceSize size = static_cast<VkDeviceSize>(w) * h * 4;
     Buffer staging;
-    createBuffer(size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, staging);
+    if (!createBuffer(size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, staging)) {
+        return;
+    }
     void* mapped = nullptr;
-    vkMapMemory(device_, staging.memory, 0, size, 0, &mapped);
+    if (vkMapMemory(device_, staging.memory, 0, size, 0, &mapped) != VK_SUCCESS || !mapped) {
+        destroyBuffer(staging);
+        return;
+    }
     std::memcpy(mapped, rgbaData, static_cast<size_t>(size));
     vkUnmapMemory(device_, staging.memory);
 

@@ -144,13 +144,20 @@ void Window::shutdown() {
 void Window::setMouseCaptured(bool captured) {
     if (!display_ || !window_) return;
     if (mouseCaptured_ == captured) return;
-    mouseCaptured_ = captured;
     if (captured) {
         XDefineCursor(display_, window_, hiddenCursor_);
-        XGrabPointer(display_, window_, True,
-                     ButtonPressMask | ButtonReleaseMask | PointerMotionMask,
-                     GrabModeAsync, GrabModeAsync, window_, hiddenCursor_, CurrentTime);
+        int res = XGrabPointer(display_, window_, True,
+                               ButtonPressMask | ButtonReleaseMask | PointerMotionMask,
+                               GrabModeAsync, GrabModeAsync, window_, hiddenCursor_, CurrentTime);
+        if (res != GrabSuccess && res != GrabNotViewable) {
+            XUndefineCursor(display_, window_);
+            mouseCaptured_ = false;
+            XFlush(display_);
+            return;
+        }
+        mouseCaptured_ = true;
     } else {
+        mouseCaptured_ = false;
         XUngrabPointer(display_, CurrentTime);
         XUndefineCursor(display_, window_);
     }
@@ -277,15 +284,19 @@ void Window::pollEvents(WindowEvents& outEvents, const std::function<void(Key)>&
 void Window::waitEvent() {
     if (!display_) return;
     XEvent ev;
-    XNextEvent(display_, &ev);
+    // Peek without dropping ClientMessage/KeyRelease/FocusOut events; consume only ConfigureNotify
+    XPeekEvent(display_, &ev);
     if (ev.type == ConfigureNotify) {
+        XNextEvent(display_, &ev);
         width_ = static_cast<uint32_t>(ev.xconfigure.width);
         height_ = static_cast<uint32_t>(ev.xconfigure.height);
     }
 }
 
 bool Window::isKeyDown(Key k) const {
-    return keys_[static_cast<size_t>(k)];
+    size_t idx = static_cast<size_t>(k);
+    if (idx >= static_cast<size_t>(Key::Count)) return false;
+    return keys_[idx];
 }
 
 bool Window::isMouseButtonDown(int button) const {

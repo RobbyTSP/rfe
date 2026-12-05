@@ -14,6 +14,10 @@ constexpr float kTwoPi = 6.28318530718f;
 AudioEngine::~AudioEngine() { shutdown(); }
 
 bool AudioEngine::init() {
+    shutdown();
+    activeFootEnv_ = 0.0f;
+    activeAxeEnv_ = 0.0f;
+    activeThunderEnv_ = 0.0f;
     snd_pcm_t* pcm = nullptr;
     if (snd_pcm_open(&pcm, "default", SND_PCM_STREAM_PLAYBACK, 0) < 0) {
         RFE_LOG("Audio", "ALSA default device unavailable (running silent)");
@@ -72,7 +76,10 @@ void AudioEngine::audioLoop() {
         generate(buf.data(), kPeriodFrames);
         snd_pcm_sframes_t written = snd_pcm_writei(pcm, buf.data(), kPeriodFrames);
         if (written < 0) {
-            snd_pcm_recover(pcm, static_cast<int>(written), 1);
+            if (snd_pcm_recover(pcm, static_cast<int>(written), 1) < 0) {
+                RFE_LOG("Audio", "ALSA unrecoverable error (%ld), stopping audio thread", written);
+                break;
+            }
         }
     }
 }
@@ -89,16 +96,13 @@ void AudioEngine::generate(float* out, int frames) {
     float speedFactor = std::clamp(spd / (wing ? 65.0f : 12.0f), 0.0f, 1.5f);
 
     float footEnv = footstepEnv_.exchange(0.0f, std::memory_order_relaxed);
-    static float sFootEnv = 0.0f;
-    if (footEnv > 0.0f) sFootEnv = footEnv;
+    if (footEnv > 0.0f) activeFootEnv_ = footEnv;
 
     float axeEnv = iceAxeEnv_.exchange(0.0f, std::memory_order_relaxed);
-    static float sAxeEnv = 0.0f;
-    if (axeEnv > 0.0f) { sAxeEnv = axeEnv; axePhase_ = 0.0f; }
+    if (axeEnv > 0.0f) { activeAxeEnv_ = axeEnv; axePhase_ = 0.0f; }
 
     float thEnv = thunderEnv_.exchange(0.0f, std::memory_order_relaxed);
-    static float sThunderEnv = 0.0f;
-    if (thEnv > 0.0f) sThunderEnv = thEnv;
+    if (thEnv > 0.0f) activeThunderEnv_ = thEnv;
 
     for (int i = 0; i < frames; ++i) {
         rng_ ^= rng_ << 13; rng_ ^= rng_ >> 17; rng_ ^= rng_ << 5;
@@ -119,14 +123,14 @@ void AudioEngine::generate(float* out, int frames) {
         float windSample = (lpWind_ * 0.85f + bpWind1_ * 0.45f) * windGain;
 
         float footSample = 0.0f;
-        if (sFootEnv > 0.001f) { footSample = noise * sFootEnv * 0.28f; sFootEnv *= 0.9991f; }
+        if (activeFootEnv_ > 0.001f) { footSample = noise * activeFootEnv_ * 0.28f; activeFootEnv_ *= 0.9991f; }
 
         float axeSample = 0.0f;
-        if (sAxeEnv > 0.001f) {
+        if (activeAxeEnv_ > 0.001f) {
             axePhase_ += kTwoPi * 1680.0f / kSampleRate;
             float ring = std::sin(axePhase_) * 0.6f + std::sin(axePhase_ * 2.41f) * 0.4f;
-            axeSample = (ring + noise * 0.25f) * sAxeEnv * 0.24f;
-            sAxeEnv *= 0.9994f;
+            axeSample = (ring + noise * 0.25f) * activeAxeEnv_ * 0.24f;
+            activeAxeEnv_ *= 0.9994f;
         }
 
         float heartSample = 0.0f;
@@ -151,10 +155,10 @@ void AudioEngine::generate(float* out, int frames) {
 
         // Rolling sub-bass thunderclap
         float thunderSample = 0.0f;
-        if (sThunderEnv > 0.002f) {
+        if (activeThunderEnv_ > 0.002f) {
             lpThunder_ += 0.0065f * (noise - lpThunder_);
-            thunderSample = lpThunder_ * sThunderEnv * 1.85f;
-            sThunderEnv *= 0.999935f;
+            thunderSample = lpThunder_ * activeThunderEnv_ * 1.85f;
+            activeThunderEnv_ *= 0.999935f;
         }
 
         out[i * 2 + 0] = std::clamp(windSample + footSample + axeSample + heartSample + rainSample + thunderSample, -0.92f, 0.92f);

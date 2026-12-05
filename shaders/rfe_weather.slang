@@ -49,7 +49,7 @@ public float3 rfeEvalLightningBolt(
     float cosA = dot(rayDir, boltDir);
     if (cosA < 0.90) return float3(0.0);
 
-    float3 upRef = float3(0, 1, 0);
+    float3 upRef = (abs(boltDir.y) < 0.95) ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
     float3 bRight = normalize(cross(upRef, boltDir));
     float3 bUp = normalize(cross(boltDir, bRight));
 
@@ -66,7 +66,7 @@ public float3 rfeEvalLightningBolt(
     float forkJag = jag + (dy - 0.08) * 0.42 + (wNoise3(float3(dy * 45.0, seed + 5.0, 2.0)) - 0.5) * 0.015;
     float distFork = abs(dx - forkJag);
 
-    float vertMask = smoothstep(-0.22, -0.14, dy) * smoothstep(0.18, 0.06, dy);
+    float vertMask = smoothstep(-0.22, -0.14, dy) * (1.0 - smoothstep(0.06, 0.18, dy));
     float core = exp(-distMain * 1400.0) * 6.5 + exp(-distMain * 180.0) * 0.85;
     float fork = (exp(-distFork * 1800.0) * 3.8 + exp(-distFork * 220.0) * 0.45) * forkMask;
 
@@ -96,18 +96,20 @@ public float4 rfeRaymarchWeather(
     float3 accum = float3(0.0);
     float trans = 1.0;
 
-    // March 14 volumetric precipitation shells from 2m out to min(maxDist, 180m)
+    // March 14 volumetric precipitation shells from tStart=2m out to min(maxDist, 180m)
     const int kSteps = 14;
+    const float tStart = 2.0;
     float marchMax = min(maxDist, 180.0);
-    float ds = marchMax / float(kSteps);
+    if (marchMax <= tStart) return float4(0.0, 0.0, 0.0, 0.0);
+    float ds = (marchMax - tStart) / float(kSteps);
 
     float3 lightCol = sunColor * 0.45 + skyHorizon * 0.65 + float3(0.55, 0.70, 1.25) * flashIntensity * 2.2;
 
     [loop]
     for (int i = 0; i < kSteps; ++i) {
         if (trans < 0.05) break;
-        float t = 2.0 + (float(i) + 0.5) * ds;
-        if (t > maxDist) break;
+        float t = tStart + (float(i) + 0.5) * ds;
+        if (t > marchMax) break;
 
         float3 p = camPos + rayDir * t;
 

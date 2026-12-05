@@ -18,9 +18,9 @@ constexpr int kTileYMin = 1714;
 constexpr double kPi = 3.14159265358979323846;
 
 inline float hash2(int x, int z) {
-    uint32_t h = static_cast<uint32_t>(x * 374761393 + z * 668265263);
-    h = (h ^ (h >> 13)) * 1274126177u;
-    return static_cast<float>((h ^ (h >> 16)) & 0xFFFF) / 65535.0f;
+    uint32_t h = static_cast<uint32_t>(x) * 374761393u + static_cast<uint32_t>(z) * 668265263u;
+    h = (h ^ (h >> 13u)) * 1274126177u;
+    return static_cast<float>((h ^ (h >> 16u)) & 0xFFFFu) / 65535.0f;
 }
 
 inline float valueNoise(float x, float z) {
@@ -70,10 +70,13 @@ void Terrain::destroy(const VulkanContext& ctx) {
 }
 
 bool Terrain::loadFromTerrarium(const VulkanContext& ctx, const std::string& pngPath) {
+    destroy(ctx);
+    landmarks_.clear();
     int channels = 0;
     unsigned char* data = stbi_load(pngPath.c_str(), &width_, &height_, &channels, 3);
-    if (!data) {
-        std::cerr << "[RFE Terrain] Failed to load: " << pngPath << "\n";
+    if (!data || width_ < 4 || height_ < 4) {
+        if (data) stbi_image_free(data);
+        std::cerr << "[RFE Terrain] Failed to load (or DEM < 4x4): " << pngPath << "\n";
         return false;
     }
 
@@ -161,6 +164,7 @@ float Terrain::sampleHeight(float x, float z) const {
 }
 
 float Terrain::sampleMeshHeight(float x, float z) const {
+    if (!std::isfinite(x) || !std::isfinite(z)) return 5364.0f;
     if (meshGridHeights_.empty() || meshGridDim_ < 2) {
         return sampleHeight(x, z);
     }

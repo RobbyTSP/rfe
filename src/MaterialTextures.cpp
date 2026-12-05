@@ -97,13 +97,12 @@ void buildNormalAndPack(uint32_t res,
         uint32_t y1 = std::min(res, y0 + rowsPerThread);
         if (y0 >= y1) break;
         workers.emplace_back([&, y0, y1]() {
-            const uint32_t mask = res - 1;
             for (uint32_t y = y0; y < y1; ++y) {
-                uint32_t ym = (y + res - 1) & mask;
-                uint32_t yp = (y + 1) & mask;
+                uint32_t ym = (y == 0) ? (res - 1) : (y - 1);
+                uint32_t yp = (y + 1 == res) ? 0 : (y + 1);
                 for (uint32_t x = 0; x < res; ++x) {
-                    uint32_t xm = (x + res - 1) & mask;
-                    uint32_t xp = (x + 1) & mask;
+                    uint32_t xm = (x == 0) ? (res - 1) : (x - 1);
+                    uint32_t xp = (x + 1 == res) ? 0 : (x + 1);
                     float hL = height[static_cast<size_t>(y) * res + xm];
                     float hR = height[static_cast<size_t>(y) * res + xp];
                     float hD = height[static_cast<size_t>(ym) * res + x];
@@ -221,6 +220,7 @@ void generateRock4K(uint32_t res, std::vector<uint8_t>& outRgba) {
 } // namespace
 
 bool MaterialTextures::init(const VulkanContext& vk, uint32_t resolution) {
+    if (resolution < 2) return false;
     resolution_ = resolution;
     std::string snowCache = "rfe_snow_" + std::to_string(resolution) + ".bin";
     std::string rockCache = "rfe_rock_" + std::to_string(resolution) + ".bin";
@@ -246,6 +246,7 @@ bool MaterialTextures::init(const VulkanContext& vk, uint32_t resolution) {
         RFE_LOG("MaterialTextures", "Loaded cached %ux%u 4K rock texture", resolution, resolution);
     }
     if (!vk.createTexture2D_Mipmapped(resolution, resolution, rockRgba.data(), true, rock4K_)) {
+        vk.destroyTexture2D(snow4K_);
         return false;
     }
 

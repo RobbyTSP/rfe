@@ -42,6 +42,9 @@ private:
     float gustPhase_ = 0.0f;
     float heartPhase_ = 0.0f;
     float axePhase_ = 0.0f;
+    float activeFootEnv_ = 0.0f;
+    float activeAxeEnv_ = 0.0f;
+    float activeThunderEnv_ = 0.0f;
 
     void audioLoop();
     void generate(float* out, int frames);

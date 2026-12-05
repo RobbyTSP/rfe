@@ -40,9 +40,10 @@ public float rfeFbm4(float2 p) {
 
 // Signed distance to a rounded mountaineering boot sole in local space (lx = forward, lz = lateral)
 public float rfeBootSoleSdf(float lx, float lz) {
-    float archPinch = exp(-pow(lx / 0.048, 2.0)) * 0.015;
+    float archT = lx / 0.048;
+    float archPinch = exp(-(archT * archT)) * 0.015;
     float toeTaper  = smoothstep(0.05, 0.15, lx) * 0.016;
-    float heelTaper = smoothstep(-0.06, -0.15, lx) * 0.012;
+    float heelTaper = (1.0 - smoothstep(-0.15, -0.06, lx)) * 0.012;
     float halfW = max(0.066 - archPinch - toeTaper - heelTaper, 0.025);
     float cornerR = 0.034;
     float2 q = abs(float2(lx, lz)) - float2(0.145 - cornerR, max(halfW - cornerR, 0.005));

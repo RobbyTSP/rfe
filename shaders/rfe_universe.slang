@@ -63,7 +63,7 @@ float3 evalStarLayer(float3 eqDir, float pxSize, float gridScale, float densityT
     if (pixDist > 4.0) return float3(0.0);
 
     float3 cellLocal = abs(scaled - (cell + 0.5));
-    float wallFade = smoothstep(0.48, 0.36, max(cellLocal.x, max(cellLocal.y, cellLocal.z)));
+    float wallFade = 1.0 - smoothstep(0.36, 0.48, max(cellLocal.x, max(cellLocal.y, cellLocal.z)));
 
     float mag = pow(frac(rnd * 73.13), 5.5);
     float core = exp(-pixDist * pixDist * (2.2 - 1.1 * mag));
@@ -85,7 +85,7 @@ float3 renderBrightOpticalStar(int idx, float3 eqDir, float pxSize, float3 starD
     float pxY = dy / max(pxSize, 1e-6);
     float pxR = r / max(pxSize, 1e-6);
 
-    float zoomFade = smoothstep(0.0009, 0.00025, pxSize);
+    float zoomFade = 1.0 - smoothstep(0.00025, 0.0009, pxSize);
     float spike = (exp(-abs(pxY) * 1.4) * exp(-abs(pxX) * 0.12)
                  + exp(-abs(pxX) * 1.4) * exp(-abs(pxY) * 0.12)) * zoomFade;
     float airy = exp(-pxR * pxR * 0.65) * 3.2 + exp(-pxR * pxR * 0.06) * 0.25;
@@ -97,7 +97,7 @@ float3 renderBrightOpticalStar(int idx, float3 eqDir, float pxSize, float3 starD
         float3 localN = normalize(float3(dx / 0.00045, dy / 0.00045, z));
         float gran = univFbm3(localN * 5.0 + float3(time * 0.03, 0.0, 0.0));
         float3 photosphere = lerp(float3(0.85, 0.25, 0.08), float3(1.0, 0.78, 0.42), smoothstep(0.3, 0.75, gran));
-        col = lerp(col, photosphere * pow(z, 0.45) * 3.8, smoothstep(0.00045, 0.00036, r));
+        col = lerp(col, photosphere * pow(max(z, 1e-4), 0.45) * 3.8, 1.0 - smoothstep(0.00036, 0.00045, r));
     }
 
     if (idx == 0 || idx == 1) {
@@ -120,7 +120,7 @@ void drawMoonDot(float x, float y, float mx, float my, float mr, float3 mCol, in
     if (d2 < r2) {
         float z = sqrt(max(0.0, 1.0 - d2 / r2));
         float shade = 0.55 + 0.45 * z;
-        float edge = smoothstep(r2, r2 * 0.45, d2);
+        float edge = 1.0 - smoothstep(r2 * 0.45, r2, d2);
         outCol.rgb = lerp(outCol.rgb, mCol * shade * 1.9, edge);
         outCol.a = max(outCol.a, edge);
     }
@@ -190,7 +190,8 @@ float4 renderProceduralPlanet(int idx, float3 rayDir, float3 pDir, float3 sunDir
             float bands = 0.5 + 0.5 * sin(localN.y * 16.0 + warp * 1.1);
             float3 alb = lerp(float3(0.80, 0.70, 0.50), float3(0.96, 0.90, 0.74), bands);
             alb = lerp(alb, float3(0.66, 0.62, 0.54), smoothstep(0.72, 0.98, abs(localN.y)));
-            float ringShadow = 1.0 - 0.50 * exp(-pow((localN.y + 0.22) * 12.0, 2.0));
+            float rsT = (localN.y + 0.22) * 12.0;
+            float ringShadow = 1.0 - 0.50 * exp(-(rsT * rsT));
             sphereCol = alb * ndotl * limbDark * ringShadow * 2.05;
         } else if (idx == 4) {
             // CERES: Cratered slate dwarf planet + bright Occator Crater salt spots
@@ -218,7 +219,7 @@ float4 renderProceduralPlanet(int idx, float3 rayDir, float3 pDir, float3 sunDir
             float3 alb = lerp(float3(0.62, 0.34, 0.22), float3(0.88, 0.56, 0.38), ter);
             sphereCol = alb * ndotl * limbDark * 2.0;
         }
-        float edgeAA = smoothstep(1.0, 0.95, sqrt(r2));
+        float edgeAA = 1.0 - smoothstep(0.95, 1.0, sqrt(r2));
         outCol = float4(sphereCol, edgeAA);
     }
 
@@ -255,12 +256,13 @@ float4 renderProceduralPlanet(int idx, float3 rayDir, float3 pDir, float3 sunDir
             // Ring bands: C (1.23-1.52), B (1.52-1.95), Cassini (1.95-2.03), A (2.03-2.27), Encke (2.21), F (2.32)
             float cassini = smoothstep(0.015, 0.038, abs(ringR - 1.99));
             float encke = smoothstep(0.008, 0.020, abs(ringR - 2.21));
-            float fRing = exp(-pow((ringR - 2.32) * 80.0, 2.0)) * 0.65;
+            float fT = (ringR - 2.32) * 80.0;
+            float fRing = exp(-(fT * fT)) * 0.65;
 
             float fineRinglets = 0.72 + 0.28 * sin(ringR * 95.0) * cos(ringR * 37.0);
             float bRingBoost = smoothstep(1.50, 1.54, ringR) * (1.0 - smoothstep(1.94, 1.97, ringR));
             float cRingAlpha = smoothstep(1.23, 1.30, ringR) * 0.28;
-            float aRingAlpha = smoothstep(2.01, 2.05, ringR) * smoothstep(2.28, 2.24, ringR) * 0.74;
+            float aRingAlpha = smoothstep(2.01, 2.05, ringR) * (1.0 - smoothstep(2.24, 2.28, ringR)) * 0.74;
             float ringAlpha = max(cRingAlpha, max(bRingBoost * 0.94, max(aRingAlpha, fRing))) * cassini * encke;
 
             float3 cCol = float3(0.45, 0.42, 0.40);
@@ -311,10 +313,11 @@ public float3 rfeEvalUniverse(
     float starVisibility,
     float time
 ) {
-    if (rayDir.y < -0.02) return float3(0.0);
-    float horizonFade = smoothstep(-0.01, 0.08, rayDir.y);
+    // Compute quad derivatives before any non-uniform early return
     float3 eqDir = normalize(mul((float3x3)worldToEquatorial, rayDir));
     float pxSize = length(fwidth(eqDir));
+    if (rayDir.y < -0.02) return float3(0.0);
+    float horizonFade = smoothstep(-0.01, 0.08, rayDir.y);
 
     float3 col = float3(0.0);
 
@@ -334,7 +337,7 @@ public float3 rfeEvalUniverse(
 
         const float3 brightDirs[5] = {
             float3( 0.008,  0.008,  0.9999),
-            float3(-0.172, -0.941, -0.287),
+            float3(-0.187,  0.939, -0.288),
             float3( 0.025,  0.992,  0.129),
             float3( 0.193,  0.968, -0.144),
             float3( 0.115, -0.770,  0.627)
@@ -368,33 +371,38 @@ public float3 rfeEvalUniverse(
         }
     }
 
-    // 3. Cratered 3D Phased Earth's Moon
-    float moonCos = dot(rayDir, normalize(moonDir));
-    const float moonRadiusCos = 0.99982;
-    if (moonCos > 0.995) {
-        float moonHalo = exp(-(1.0 - moonCos) * 420.0) * 0.18;
-        col += float3(0.35, 0.45, 0.68) * moonHalo * max(starVisibility, 0.25);
+    // 3. Cratered 3D Phased Earth's Moon (zenith-safe orthonormal basis + normalized mDir)
+    float moonLen2 = dot(moonDir, moonDir);
+    if (moonLen2 > 1e-8) {
+        float3 mDir = moonDir * rsqrt(moonLen2);
+        float moonCos = dot(rayDir, mDir);
+        const float moonRadiusCos = 0.99982;
+        if (moonCos > 0.995) {
+            float moonHalo = exp(-(1.0 - moonCos) * 420.0) * 0.18;
+            col += float3(0.35, 0.45, 0.68) * moonHalo * max(starVisibility, 0.25);
 
-        if (moonCos > moonRadiusCos) {
-            float sinA = sqrt(max(0.0, 1.0 - moonCos * moonCos));
-            float sinR = sqrt(max(0.0, 1.0 - moonRadiusCos * moonRadiusCos));
-            float z = sqrt(max(0.0, 1.0 - (sinA / sinR) * (sinA / sinR)));
+            if (moonCos > moonRadiusCos) {
+                float sinA = sqrt(max(0.0, 1.0 - moonCos * moonCos));
+                float sinR = sqrt(max(0.0, 1.0 - moonRadiusCos * moonRadiusCos));
+                float z = sqrt(max(0.0, 1.0 - (sinA / sinR) * (sinA / sinR)));
 
-            float3 mUp = normalize(cross(moonDir, float3(0, 1, 0)));
-            float3 mRight = normalize(cross(mUp, moonDir));
-            float3 sphereN = normalize(
-                mRight * (dot(rayDir, mRight) / sinR) +
-                mUp    * (dot(rayDir, mUp) / sinR) -
-                moonDir * z
-            );
+                float3 mRef = (abs(mDir.y) < 0.95) ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
+                float3 mRight = normalize(cross(mRef, mDir));
+                float3 mUp = normalize(cross(mDir, mRight));
+                float3 sphereN = normalize(
+                    mRight * (dot(rayDir, mRight) / sinR) +
+                    mUp    * (dot(rayDir, mUp) / sinR) -
+                    mDir   * z
+                );
 
-            float maria = univFbm3(sphereN * 3.4 + float3(1.2, 4.1, 2.3));
-            float craters = univFbm3(sphereN * 18.0 + float3(7.1, 2.4, 5.5));
-            float3 lunarAlbedo = lerp(float3(0.40, 0.41, 0.44), float3(0.92, 0.93, 0.95), smoothstep(0.36, 0.64, maria));
-            lunarAlbedo *= (0.82 + 0.32 * craters);
-            float phaseLit = max(dot(sphereN, sunDir), 0.03);
-            float limb = smoothstep(moonRadiusCos, moonRadiusCos + 0.00003, moonCos);
-            col = lerp(col, lunarAlbedo * phaseLit * 2.4, limb);
+                float maria = univFbm3(sphereN * 3.4 + float3(1.2, 4.1, 2.3));
+                float craters = univFbm3(sphereN * 18.0 + float3(7.1, 2.4, 5.5));
+                float3 lunarAlbedo = lerp(float3(0.40, 0.41, 0.44), float3(0.92, 0.93, 0.95), smoothstep(0.36, 0.64, maria));
+                lunarAlbedo *= (0.82 + 0.32 * craters);
+                float phaseLit = max(dot(sphereN, sunDir), 0.03);
+                float limb = smoothstep(moonRadiusCos, moonRadiusCos + 0.00003, moonCos);
+                col = lerp(col, lunarAlbedo * phaseLit * 2.4, limb);
+            }
         }
     }
 
