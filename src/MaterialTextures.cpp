@@ -217,6 +217,59 @@ void generateRock4K(uint32_t res, std::vector<uint8_t>& outRgba) {
     buildNormalAndPack(res, height, ao, rough, 42.0f, outRgba);
 }
 
+// RFE 0.6.7: 4K Seamless Glacial Blue Ice PBR (RG = sharp fracture/facet normals, B = deep crack mask, A = SSS translucency)
+void generateIce4K(uint32_t res, std::vector<uint8_t>& outRgba) {
+    std::vector<float> height(static_cast<size_t>(res) * res);
+    std::vector<float> crackMask(static_cast<size_t>(res) * res);
+    std::vector<float> sssTrans(static_cast<size_t>(res) * res);
+
+    unsigned int numThreads = std::max(1u, std::min(16u, std::thread::hardware_concurrency()));
+    std::vector<std::thread> workers;
+    workers.reserve(numThreads);
+    uint32_t rowsPerThread = (res + numThreads - 1) / numThreads;
+    const float invRes = 1.0f / static_cast<float>(res);
+
+    for (unsigned int t = 0; t < numThreads; ++t) {
+        uint32_t y0 = t * rowsPerThread;
+        uint32_t y1 = std::min(res, y0 + rowsPerThread);
+        if (y0 >= y1) break;
+        workers.emplace_back([&, y0, y1]() {
+            for (uint32_t y = y0; y < y1; ++y) {
+                float v = static_cast<float>(y) * invRes;
+                for (uint32_t x = 0; x < res; ++x) {
+                    float u = static_cast<float>(x) * invRes;
+                    float wU = tileNoise(u, v, 8, 601u) * 0.08f;
+                    float wV = tileNoise(u, v, 8, 631u) * 0.08f;
+
+                    // Sharp deep glacial stress fractures (inverted narrow ridged cracks)
+                    float f1 = tileRidged(u + wU, v + wV, 8, 661u);
+                    float f2 = tileRidged(u - wV * 0.6f, v + wU * 0.6f, 24, 701u);
+                    float f3 = tileRidged(u + wU * 0.3f, v - wV * 0.3f, 64, 743u);
+                    float deepCrack = std::pow(std::clamp(f1, 0.0f, 1.0f), 4.0f) * 0.72f
+                                    + std::pow(std::clamp(f2, 0.0f, 1.0f), 5.0f) * 0.45f
+                                    + std::pow(std::clamp(f3, 0.0f, 1.0f), 6.0f) * 0.25f;
+
+                    // Glassy wind-scoured ice flutes & smooth conchoidal crystal facets
+                    float flutes = tileNoise(u + wU * 0.4f, v * 0.5f + wV, 16, 787u) * 0.35f
+                                 + tileNoise(u, v, 96, 823u) * 0.10f;
+                    float bubbles = tileNoise(u, v, 256, 859u) * 0.06f;
+
+                    float h = std::clamp(0.75f + flutes * 0.30f - deepCrack * 0.65f, 0.0f, 1.0f);
+                    size_t idx = static_cast<size_t>(y) * res + x;
+                    height[idx] = h;
+                    // B: 1.0 = intact glassy surface, 0.0 = deep internal fracture fissure
+                    crackMask[idx] = std::clamp(1.0f - deepCrack * 1.15f, 0.08f, 1.0f);
+                    // A: Subsurface turquoise glow thickness (brighter along fractured crystal edges & thin ridges)
+                    sssTrans[idx] = std::clamp(0.32f + flutes * 0.55f + deepCrack * 0.65f + bubbles, 0.15f, 1.0f);
+                }
+            }
+        });
+    }
+    for (auto& w : workers) w.join();
+
+    buildNormalAndPack(res, height, crackMask, sssTrans, 34.0f, outRgba);
+}
+
 } // namespace
 
 bool MaterialTextures::init(const VulkanContext& vk, uint32_t resolution) {
@@ -224,6 +277,7 @@ bool MaterialTextures::init(const VulkanContext& vk, uint32_t resolution) {
     resolution_ = resolution;
     std::string snowCache = "rfe_snow_" + std::to_string(resolution) + ".bin";
     std::string rockCache = "rfe_rock_" + std::to_string(resolution) + ".bin";
+    std::string iceCache  = "rfe_ice_"  + std::to_string(resolution) + ".bin";
 
     std::vector<uint8_t> snowRgba;
     if (!loadCache(snowCache, resolution, snowRgba)) {
@@ -250,13 +304,28 @@ bool MaterialTextures::init(const VulkanContext& vk, uint32_t resolution) {
         return false;
     }
 
-    RFE_LOG("MaterialTextures", "4K PBR material pack ready (16x Anisotropic + Mipmaps)");
+    std::vector<uint8_t> iceRgba;
+    if (!loadCache(iceCache, resolution, iceRgba)) {
+        RFE_LOG("MaterialTextures", "Generating %ux%u seamless 4K PBR glacier ice texture...", resolution, resolution);
+        generateIce4K(resolution, iceRgba);
+        saveCache(iceCache, resolution, iceRgba);
+    } else {
+        RFE_LOG("MaterialTextures", "Loaded cached %ux%u 4K glacier ice texture", resolution, resolution);
+    }
+    if (!vk.createTexture2D_Mipmapped(resolution, resolution, iceRgba.data(), true, ice4K_)) {
+        vk.destroyTexture2D(rock4K_);
+        vk.destroyTexture2D(snow4K_);
+        return false;
+    }
+
+    RFE_LOG("MaterialTextures", "4K PBR material pack ready (Snow, Rock & Glacier Ice | 16x Anisotropic + Mipmaps)");
     return true;
 }
 
 void MaterialTextures::shutdown(const VulkanContext& vk) {
-    vk.destroyTexture2D(snow4K_);
+    vk.destroyTexture2D(ice4K_);
     vk.destroyTexture2D(rock4K_);
+    vk.destroyTexture2D(snow4K_);
 }
 
 } // namespace rfe
