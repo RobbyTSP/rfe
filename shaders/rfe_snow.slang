@@ -49,3 +49,9 @@ public float rfeBootSoleSdf(float lx, float lz) {
     float2 q = abs(float2(lx, lz)) - float2(0.145 - cornerR, max(halfW - cornerR, 0.005));
     return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - cornerR;
 }
+
+// RFE 0.6.8: Signed distance to a wide carved downhill snow-slide trench capsule (lx = along slide, lz = across)
+public float rfeSlideTrenchSdf(float lx, float lz) {
+    float2 p = float2(lx - clamp(lx, -0.18, 0.18), lz);
+    return length(p) - 0.18;
+}
