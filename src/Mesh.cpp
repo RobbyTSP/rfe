@@ -742,8 +742,8 @@ Mesh Mesh::createTentSnowPlatform(const VulkanContext& ctx, float radius) {
     // RFE 0.5.9.1: Level hand-shoveled 3D packed-snow terrace under each tent + deep sloped embankment
     constexpr int kSides = 24;
     const float yTop = 0.02f;
-    const float yBot = -2.40f;
-    const float rOuter = radius + 1.35f;
+    const float yBot = -4.50f;
+    const float rOuter = radius + 2.10f;
 
     // Top flat packed-snow circle
     uint32_t cIdx = static_cast<uint32_t>(verts.size());
@@ -967,6 +967,15 @@ Mesh Mesh::createSnowBridge(const VulkanContext& ctx, float length, float width)
     }
 
     computeFlatNormals(verts, indices);
+    Mesh m;
+    m.upload(ctx, verts, indices);
+    return m;
+}
+
+Mesh Mesh::createUnitRopeSegment(const VulkanContext& ctx) {
+    std::vector<MeshVertex> verts;
+    std::vector<uint32_t> indices;
+    addTubeSegment(verts, indices, {0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, 0.026f, 6);
     Mesh m;
     m.upload(ctx, verts, indices);
     return m;

@@ -47,6 +47,7 @@ public:
     // RFE 0.7.1: Khumbu Icefall aluminum crevasse ladder & natural snow bridge
     static Mesh createAluminumLadder(const VulkanContext& ctx, float length = 5.4f, float width = 0.56f);
     static Mesh createSnowBridge(const VulkanContext& ctx, float length = 3.6f, float width = 1.65f);
+    static Mesh createUnitRopeSegment(const VulkanContext& ctx);
 
 private:
     Buffer vbo_;
