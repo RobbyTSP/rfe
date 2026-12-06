@@ -593,7 +593,7 @@ bool AudioEngine::init() {
                     if (s) alSource3i(s, AL_AUXILIARY_SEND_FILTER, static_cast<ALint>(reverbSlot_), 0, AL_FILTER_NULL);
                 }
 
-                // RFE 0.5.3: Low-pass occlusion filter for leeward mountain wind sheltering
+                // RFE 0.5.3 & 0.5.9.2: Low-pass occlusion filter for leeward sheltering & cozy tent interior
                 ALuint wf = 0;
                 pAlGenFilters(1, &wf);
                 if (wf) {
@@ -601,9 +601,15 @@ bool AudioEngine::init() {
                     pAlFilterf(wf, AL_LOWPASS_GAIN, 1.0f);
                     pAlFilterf(wf, AL_LOWPASS_GAINHF, 1.0f);
                     windFilter_ = static_cast<uint32_t>(wf);
-                    alSourcei(srcWind3D_, AL_DIRECT_FILTER, static_cast<ALint>(windFilter_));
-                    alSourcei(srcHowl3D_, AL_DIRECT_FILTER, static_cast<ALint>(windFilter_));
-                    alSourcei(srcRain3D_, AL_DIRECT_FILTER, static_cast<ALint>(windFilter_));
+                    // Route BOTH direct path AND reverb aux send through windFilter_ so outdoor storm never leaks bright reverb into tents!
+                    ALuint outdoorSrcs[] = {srcWind3D_, srcHowl3D_, srcRain3D_, srcThunder_, srcEventA_, srcEventB_};
+                    for (ALuint s : outdoorSrcs) {
+                        if (!s) continue;
+                        alSourcei(s, AL_DIRECT_FILTER, static_cast<ALint>(windFilter_));
+                        if (reverbSlot_) {
+                            alSource3i(s, AL_AUXILIARY_SEND_FILTER, static_cast<ALint>(reverbSlot_), 0, static_cast<ALint>(windFilter_));
+                        }
+                    }
                 }
             } else {
                 pAlDeleteEffects(1, &eff);
@@ -754,7 +760,7 @@ void AudioEngine::setEnvironmentReverb(float valleyEnclosure) {
     float lateGain    = 0.22f + valleyEnclosure_ * 0.85f;
     float lateDelay   = 0.032f + valleyEnclosure_ * 0.062f;
     float reflGain    = 0.15f + valleyEnclosure_ * 0.55f;
-    float slotGain    = 0.32f + valleyEnclosure_ * 0.58f;
+    float slotGain    = (0.32f + valleyEnclosure_ * 0.58f) * (1.0f - tentShelter_ * 0.80f);
 
     ALuint eff = static_cast<ALuint>(reverbEffect_);
     pAlEffectf(eff, AL_EAXREVERB_DECAY_TIME, decayTime);
@@ -762,38 +768,27 @@ void AudioEngine::setEnvironmentReverb(float valleyEnclosure) {
     pAlEffectf(eff, AL_EAXREVERB_LATE_REVERB_DELAY, lateDelay);
     pAlEffectf(eff, AL_EAXREVERB_REFLECTIONS_GAIN, reflGain);
     pAlAuxSloti(static_cast<ALuint>(reverbSlot_), AL_EFFECTSLOT_EFFECT, static_cast<ALint>(eff));
-    pAlAuxSlotf(static_cast<ALuint>(reverbSlot_), AL_EFFECTSLOT_GAIN, slotGain);
+    pAlAuxSlotf(static_cast<ALuint>(reverbSlot_), AL_EFFECTSLOT_GAIN, std::max(0.05f, slotGain));
 }
 
 void AudioEngine::setWindOcclusion(float occlusion01) {
     if (!initialized_) return;
     float target = std::clamp(occlusion01, 0.0f, 1.0f);
     windOcclusion_ += (target - windOcclusion_) * 0.15f;
-    float effOcc = std::max(windOcclusion_, tentShelter_);
-    if (efxActive_ && windFilter_) {
-        ALuint wf = static_cast<ALuint>(windFilter_);
-        // Cozy muffled storm sound inside expedition tent (deep low-pass cut on highs!)
-        float gain   = 1.0f - effOcc * 0.42f - tentShelter_ * 0.20f;
-        float gainHF = 1.0f - effOcc * 0.82f - tentShelter_ * 0.12f;
-        pAlFilterf(wf, AL_LOWPASS_GAIN,   std::clamp(gain, 0.28f, 1.0f));
-        pAlFilterf(wf, AL_LOWPASS_GAINHF, std::clamp(gainHF, 0.05f, 1.0f));
-        alSourcei(srcWind3D_, AL_DIRECT_FILTER, static_cast<ALint>(windFilter_));
-        alSourcei(srcHowl3D_, AL_DIRECT_FILTER, static_cast<ALint>(windFilter_));
-        alSourcei(srcRain3D_, AL_DIRECT_FILTER, static_cast<ALint>(windFilter_));
-    }
 }
 
-void AudioEngine::setInsideTent(bool insideTent) {
+void AudioEngine::setInsideTent(bool insideTent, bool flapClosed) {
     insideTent_ = insideTent;
+    tentFlapClosed_ = flapClosed;
 }
 
 void AudioEngine::setCampOcclusion(size_t campIndex, float occlusion01) {
     if (!initialized_ || !efxActive_ || campIndex >= campFilters_.size()) return;
     uint32_t cf = campFilters_[campIndex];
     if (!cf) return;
-    float occ = std::clamp(occlusion01, 0.0f, 1.0f);
-    pAlFilterf(static_cast<ALuint>(cf), AL_LOWPASS_GAIN,   1.0f - occ * 0.55f);
-    pAlFilterf(static_cast<ALuint>(cf), AL_LOWPASS_GAINHF, 1.0f - occ * 0.88f);
+    float occ = std::clamp(std::max(occlusion01, tentShelter_ * 0.92f), 0.0f, 1.0f);
+    pAlFilterf(static_cast<ALuint>(cf), AL_LOWPASS_GAIN,   1.0f - occ * 0.65f);
+    pAlFilterf(static_cast<ALuint>(cf), AL_LOWPASS_GAINHF, 1.0f - occ * 0.94f);
     alSourcei(campSources_[campIndex], AL_DIRECT_FILTER, static_cast<ALint>(cf));
     if (campIndex < campBeaconSources_.size() && campBeaconSources_[campIndex]) {
         alSourcei(campBeaconSources_[campIndex], AL_DIRECT_FILTER, static_cast<ALint>(cf));
@@ -861,11 +856,33 @@ void AudioEngine::playEventNow(const DelayedEvent& ev) {
 void AudioEngine::update(float dt) {
     if (!initialized_) return;
 
-    // RFE 0.5.7: Smoothly blend cozy tent shelter acoustics & soft gas stove hiss
-    float targetShelter = insideTent_ ? 1.0f : 0.0f;
-    tentShelter_ += (targetShelter - tentShelter_) * std::min(1.0f, dt * 4.5f);
+    // RFE 0.5.7 & 0.5.9.2: Smoothly blend cozy tent shelter acoustics (stronger when flap is zipped shut!)
+    float targetShelter = insideTent_ ? (tentFlapClosed_ ? 1.0f : 0.68f) : 0.0f;
+    tentShelter_ += (targetShelter - tentShelter_) * std::min(1.0f, dt * 6.0f);
     if (srcStoveHiss_) {
-        alSourcef(srcStoveHiss_, AL_GAIN, tentShelter_ * 0.18f);
+        alSourcef(srcStoveHiss_, AL_GAIN, (insideTent_ ? 1.0f : tentShelter_) * tentShelter_ * 0.22f);
+    }
+
+    // Update EFX low-pass filter EVERY frame on both direct & aux reverb paths (unmistakable cozy muffling!)
+    if (efxActive_ && windFilter_) {
+        float effOcc = std::max(windOcclusion_, tentShelter_);
+        float gain   = std::clamp(1.0f - windOcclusion_ * 0.40f - tentShelter_ * 0.68f, 0.16f, 1.0f);
+        float gainHF = std::clamp(1.0f - effOcc * 0.85f - tentShelter_ * 0.13f, 0.025f, 1.0f);
+        ALuint wf = static_cast<ALuint>(windFilter_);
+        pAlFilterf(wf, AL_LOWPASS_GAIN,   gain);
+        pAlFilterf(wf, AL_LOWPASS_GAINHF, gainHF);
+        ALuint outdoorSrcs[] = {srcWind3D_, srcHowl3D_, srcRain3D_, srcThunder_, srcEventA_, srcEventB_};
+        for (ALuint s : outdoorSrcs) {
+            if (!s) continue;
+            alSourcei(s, AL_DIRECT_FILTER, static_cast<ALint>(windFilter_));
+            if (reverbSlot_) {
+                alSource3i(s, AL_AUXILIARY_SEND_FILTER, static_cast<ALint>(reverbSlot_), 0, static_cast<ALint>(windFilter_));
+            }
+        }
+        if (reverbSlot_) {
+            float slotGain = (0.32f + valleyEnclosure_ * 0.58f) * (1.0f - tentShelter_ * 0.82f);
+            pAlAuxSlotf(static_cast<ALuint>(reverbSlot_), AL_EFFECTSLOT_GAIN, std::max(0.04f, slotGain));
+        }
     }
 
     if (delayedEvents_.empty()) return;
@@ -888,28 +905,33 @@ void AudioEngine::setState(float altitudeM, float speedMs, float oxygenPct, bool
     float altFactor = std::clamp((altitudeM - 5200.0f) / 4500.0f, 0.0f, 1.0f);
     float speedFactor = std::clamp(speedMs / (wingsuit ? 65.0f : 12.0f), 0.0f, 1.5f);
 
+    // RFE 0.5.9.2: Direct gain attenuation inside cozy tent (layered on top of EFX low-pass cutoff!)
+    float tentCut = 1.0f - tentShelter_ * 0.72f;
+    float howlCut = 1.0f - tentShelter_ * 0.88f;
+    float rainCut = 1.0f - tentShelter_ * 0.70f;
+
     // Position 3D katabatic wind upwind (-X/-Z diagonal) & match listenerVel_ (no fake Doppler wobble on ambient wind!)
     glm::vec3 upwind = listenerPos_ + glm::vec3(-12.0f, 3.0f, -6.5f);
     alSource3f(srcWind3D_, AL_POSITION, upwind.x, upwind.y, upwind.z);
     alSource3f(srcWind3D_, AL_VELOCITY, listenerVel_.x, listenerVel_.y, listenerVel_.z);
-    float windGain = std::clamp(0.08f + 0.12f * altFactor + 0.48f * stormNorm + (wingsuit ? 0.38f * speedFactor : 0.03f * speedFactor), 0.05f, 0.90f);
+    float windGain = std::clamp(0.08f + 0.12f * altFactor + 0.48f * stormNorm + (wingsuit ? 0.38f * speedFactor : 0.03f * speedFactor), 0.05f, 0.90f) * tentCut;
     alSourcef(srcWind3D_, AL_GAIN, windGain);
     alSourcef(srcWind3D_, AL_PITCH, std::clamp(0.88f + 0.25f * stormNorm + (wingsuit ? 0.35f * speedFactor : 0.0f), 0.80f, 1.65f));
 
     glm::vec3 ridgeHowl = listenerPos_ + glm::vec3(-9.0f, 5.5f, -5.0f);
     alSource3f(srcHowl3D_, AL_POSITION, ridgeHowl.x, ridgeHowl.y, ridgeHowl.z);
     alSource3f(srcHowl3D_, AL_VELOCITY, listenerVel_.x, listenerVel_.y, listenerVel_.z);
-    float howlGain = std::clamp(stormNorm * 0.48f + (wingsuit ? 0.42f * speedFactor : 0.0f), 0.0f, 0.72f);
+    float howlGain = std::clamp(stormNorm * 0.48f + (wingsuit ? 0.42f * speedFactor : 0.0f), 0.0f, 0.72f) * howlCut;
     alSourcef(srcHowl3D_, AL_GAIN, howlGain);
     alSourcef(srcHowl3D_, AL_PITCH, std::clamp(0.92f + 0.35f * speedFactor + stormNorm * 0.28f, 0.85f, 1.85f));
 
     glm::vec3 rainPos = listenerPos_ + glm::vec3(0.0f, 6.0f, 0.0f);
     alSource3f(srcRain3D_, AL_POSITION, rainPos.x, rainPos.y, rainPos.z);
     alSource3f(srcRain3D_, AL_VELOCITY, listenerVel_.x, listenerVel_.y, listenerVel_.z);
-    alSourcef(srcRain3D_, AL_GAIN, std::clamp(rainIntensity * 0.50f, 0.0f, 0.72f));
+    alSourcef(srcRain3D_, AL_GAIN, std::clamp(rainIntensity * 0.50f, 0.0f, 0.72f) * rainCut);
 
-    // Gentle nylon breeze in CLEAR weather, rising naturally during storms/blizzards
-    float tentGain = std::clamp(0.04f + stormNorm * 0.42f, 0.04f, 0.50f);
+    // Gentle nylon breeze in CLEAR weather, rising naturally during storms/blizzards (soft cozy rustle inside tent!)
+    float tentGain = std::clamp(0.04f + stormNorm * 0.42f, 0.04f, 0.50f) * (1.0f - tentShelter_ * 0.55f);
     float tentPitch = std::clamp(0.88f + stormNorm * 0.32f, 0.85f, 1.25f);
     for (uint32_t cs : campSources_) {
         alSourcef(cs, AL_GAIN, tentGain);

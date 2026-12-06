@@ -48,8 +48,8 @@ public:
     // RFE 0.5.4: 3D emergency camp audio beacons (auto-active in whiteout/blizzard or manual [B] radio)
     void setCampBeaconIntensity(float intensity01);
 
-    // RFE 0.5.7: Cozy tent interior acoustics (muffles outside blizzard via EFX low-pass + soft gas stove hiss)
-    void setInsideTent(bool insideTent);
+    // RFE 0.5.7 & 0.5.9.2: Cozy tent interior acoustics (deep EFX low-pass on direct+reverb + gain cut + soft gas stove hiss)
+    void setInsideTent(bool insideTent, bool flapClosed = true);
 
     // 3D positional one-shot sound triggers
     void triggerFootstepAt(const glm::vec3& worldPos, SurfaceMaterial mat = SurfaceMaterial::Snow);
@@ -99,6 +99,7 @@ private:
     float windOcclusion_ = 0.0f;
     float tentShelter_ = 0.0f;
     bool insideTent_ = false;
+    bool tentFlapClosed_ = true;
     float campBeaconIntensity_ = 0.0f;
     uint32_t reverbEffect_ = 0;
     uint32_t reverbSlot_ = 0;
