@@ -38,6 +38,15 @@ struct Crevasse {
     float bridgeOffset = 0.0f;
 };
 
+// RFE 0.7.3: Frozen Glacial Lakes (Gorak Shep / Khumbu / Imja)
+struct GlacialLake {
+    glm::vec2 centerXZ{0.0f};
+    float radiusX = 65.0f;
+    float radiusZ = 42.0f;
+    float waterElev = 5160.0f;
+    float rotYaw = 0.0f;
+};
+
 class Terrain {
 public:
     Terrain() = default;
@@ -65,7 +74,10 @@ public:
 
     const std::vector<Landmark>& landmarks() const { return landmarks_; }
     const std::vector<Crevasse>& crevasses() const { return crevasses_; }
+    const std::vector<GlacialLake>& glacialLakes() const { return lakes_; }
     float evalCrevasseCarve(float x, float z) const;
+    float evalGlacialLakeHeight(float x, float z, float baseH) const;
+    bool isOnGlacialLake(float x, float z) const;
     const Texture2D& minimapTexture() const { return minimapTex_; }
     const Texture2D& heightmapTexture() const { return heightmapTex_; }
     float worldHalfSize() const { return worldSize_ * 0.5f; }
@@ -109,6 +121,7 @@ private:
     Texture2D heightmapTex_;
     std::vector<Landmark> landmarks_;
     std::vector<Crevasse> crevasses_;
+    std::vector<GlacialLake> lakes_;
 
     void buildChunks(const VulkanContext& ctx);
     void buildCdlodResources(const VulkanContext& ctx);
@@ -119,6 +132,7 @@ private:
     void buildHeightmapTexture(const VulkanContext& ctx);
     void initLandmarks();
     void initKhumbuCrevasses();
+    void initGlacialLakes();
     float microDetail(float x, float z, float demH) const;
 };
 

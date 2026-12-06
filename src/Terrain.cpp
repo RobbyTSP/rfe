@@ -90,6 +90,7 @@ bool Terrain::loadFromTerrarium(const VulkanContext& ctx, const std::string& png
     destroy(ctx);
     landmarks_.clear();
     crevasses_.clear();
+    lakes_.clear();
     int channels = 0;
     unsigned char* data = stbi_load(pngPath.c_str(), &width_, &height_, &channels, 3);
     if (!data || width_ < 4 || height_ < 4) {
@@ -133,6 +134,7 @@ bool Terrain::loadFromTerrarium(const VulkanContext& ctx, const std::string& png
 
     initLandmarks();
     initKhumbuCrevasses();
+    initGlacialLakes();
     buildChunks(ctx);
     buildCdlodResources(ctx);
     buildMinimapTexture(ctx);
@@ -203,9 +205,41 @@ float Terrain::evalCrevasseCarve(float x, float z) const {
     return maxCarve;
 }
 
+float Terrain::evalGlacialLakeHeight(float x, float z, float baseH) const {
+    float outH = baseH;
+    for (const auto& lk : lakes_) {
+        float dx = x - lk.centerXZ.x;
+        float dz = z - lk.centerXZ.y;
+        float maxR = std::max(lk.radiusX, lk.radiusZ) * 1.35f;
+        if (std::abs(dx) > maxR || std::abs(dz) > maxR) continue;
+        float c = std::cos(-lk.rotYaw), s = std::sin(-lk.rotYaw);
+        float lx = (dx * c + dz * s) / lk.radiusX;
+        float lz = (-dx * s + dz * c) / lk.radiusZ;
+        float r = std::sqrt(lx * lx + lz * lz);
+        if (r < 1.30f) {
+            float blend = smoothstepCpu(1.28f, 0.92f, r);
+            outH = outH + (lk.waterElev - outH) * blend;
+        }
+    }
+    return outH;
+}
+
+bool Terrain::isOnGlacialLake(float x, float z) const {
+    for (const auto& lk : lakes_) {
+        float dx = x - lk.centerXZ.x;
+        float dz = z - lk.centerXZ.y;
+        float c = std::cos(-lk.rotYaw), s = std::sin(-lk.rotYaw);
+        float lx = (dx * c + dz * s) / lk.radiusX;
+        float lz = (-dx * s + dz * c) / lk.radiusZ;
+        if (lx * lx + lz * lz < 0.96f) return true;
+    }
+    return false;
+}
+
 float Terrain::sampleHeight(float x, float z) const {
     float demH = sampleDemHeight(x, z);
-    return demH + microDetail(x, z, demH) - evalCrevasseCarve(x, z);
+    float baseH = demH + microDetail(x, z, demH) - evalCrevasseCarve(x, z);
+    return evalGlacialLakeHeight(x, z, baseH);
 }
 
 float Terrain::sampleMeshHeight(float x, float z) const {
@@ -437,6 +471,38 @@ void Terrain::initKhumbuCrevasses() {
         crevasses_.push_back(c);
     }
     RFE_LOG("Terrain", "Generated %zu Khumbu Icefall 3D crevasses (ladders + solid/brittle snow bridges)", crevasses_.size());
+}
+
+void Terrain::initGlacialLakes() {
+    // RFE 0.7.3: Frozen Glacial Lakes in real Himalayan valley basins (Gorak Shep / Khumbu Tarn / Imja)
+    struct LakeSeed { const char* name; float lat; float lon; float rx; float rz; float yaw; };
+    const LakeSeed seeds[] = {
+        {"GORAK SHEP LAKE",     27.9806f, 86.8286f, 82.0f, 52.0f,  0.42f},
+        {"KHUMBU GLACIAL TARN", 27.9968f, 86.8422f, 54.0f, 36.0f, -0.35f},
+        {"IMJA MELTWATER LAKE", 27.9015f, 86.9255f, 96.0f, 58.0f,  0.18f}
+    };
+    for (const auto& s : seeds) {
+        glm::vec2 xz = latLonToWorld(s.lat, s.lon);
+        // Nudge toward lowest nearby valley floor point within 90m so lake sits naturally in terrain depression
+        float bestX = xz.x, bestZ = xz.y;
+        float bestH = sampleDemHeight(bestX, bestZ);
+        for (int i = 0; i < 8; ++i) {
+            float ang = static_cast<float>(i) * 0.785398f;
+            float tx = xz.x + std::cos(ang) * 55.0f;
+            float tz = xz.y + std::sin(ang) * 55.0f;
+            float th = sampleDemHeight(tx, tz);
+            if (th < bestH) { bestH = th; bestX = tx; bestZ = tz; }
+        }
+        GlacialLake lk{};
+        lk.centerXZ = glm::vec2(bestX, bestZ);
+        lk.radiusX = s.rx;
+        lk.radiusZ = s.rz;
+        lk.waterElev = bestH + 1.8f;
+        lk.rotYaw = s.yaw;
+        lakes_.push_back(lk);
+        landmarks_.push_back({s.name, s.lat, s.lon, bestX, lk.waterElev, bestZ, lk.waterElev, false});
+    }
+    RFE_LOG("Terrain", "Initialized %zu frozen glacial lakes (Gorak Shep, Khumbu Tarn & Imja)", lakes_.size());
 }
 
 void Terrain::draw(VkCommandBuffer cmd, const glm::mat4& viewProj) const {
