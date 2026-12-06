@@ -22,6 +22,28 @@ struct Texture2D {
     uint32_t height = 0;
 };
 
+// RFE 0.6.9: Hardware Vulkan GPU Timestamp Profiler passes
+enum class GpuPass : uint32_t {
+    CloudsV2 = 0,
+    Terrain,
+    Meshes,
+    SkyAndSnow,
+    Bloom,
+    PostAndHud,
+    Count
+};
+
+struct GpuTimings {
+    float cloudsMs = 0.0f;
+    float terrainMs = 0.0f;
+    float meshesMs = 0.0f;
+    float skySnowMs = 0.0f;
+    float bloomMs = 0.0f;
+    float postHudMs = 0.0f;
+    float totalGpuMs = 0.0f;
+    bool valid = false;
+};
+
 class VulkanContext {
 public:
     static constexpr int kMaxFramesInFlight = 2;
@@ -46,6 +68,11 @@ public:
     void beginPresentPass(VkCommandBuffer cmd, uint32_t imageIndex);
     void endFrame(uint32_t imageIndex);
     void waitIdle() const;
+
+    // RFE 0.6.9: Per-pass hardware GPU timestamp markers (read back stall-free after frame fence)
+    void markPassStart(VkCommandBuffer cmd, GpuPass pass);
+    void markPassEnd(VkCommandBuffer cmd, GpuPass pass);
+    const GpuTimings& gpuTimings() const { return gpuTimings_; }
 
     // Resource helpers
     uint32_t findMemoryType(uint32_t typeFilter, VkMemoryPropertyFlags props) const;
@@ -138,6 +165,14 @@ private:
     uint32_t currentFrame_ = 0;
     bool framebufferResized_ = false;
 
+    // RFE 0.6.9: Hardware GPU Timestamp Query Pools (stall-free double-buffered readback)
+    static constexpr uint32_t kTimestampQueriesPerFrame = 2 + 2 * static_cast<uint32_t>(GpuPass::Count); // Exact 14 queries: [0]=start,[1]=end,[2..13]=6 passes
+    VkQueryPool timestampPools_[kMaxFramesInFlight]{VK_NULL_HANDLE, VK_NULL_HANDLE};
+    bool timestampPoolRecorded_[kMaxFramesInFlight]{false, false};
+    float timestampPeriodNs_ = 0.0f;
+    bool timestampsSupported_ = false;
+    GpuTimings gpuTimings_{};
+
     bool createInstance();
     bool pickPhysicalDevice();
     bool createLogicalDevice();
@@ -147,8 +182,10 @@ private:
     bool createRenderPass();
     bool createFramebuffers();
     bool createCommandPoolAndBuffers();
+    bool createTimestampQueries();
     bool createSyncObjects();
     bool createDescriptorPool();
+    void readBackTimestamps(uint32_t frameIdx);
     void cleanupSwapchain();
     void recreateSwapchain();
 };

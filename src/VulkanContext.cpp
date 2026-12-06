@@ -29,17 +29,20 @@ bool VulkanContext::init(Window& window) {
     }
     if (!pickPhysicalDevice()) return false;
     if (!createLogicalDevice()) return false;
+    // RFE 0.6.9 FIX: Create command pool BEFORE createHdrResources() so beginSingleTimeCommands() never dereferences a null pool!
+    if (!createCommandPoolAndBuffers()) return false;
+    if (!createTimestampQueries()) return false;
     if (!createSwapchain()) return false;
     if (!createDepthResources()) return false;
     if (!createRenderPass()) return false;
     if (!createHdrResources()) return false;
     if (!createFramebuffers()) return false;
-    if (!createCommandPoolAndBuffers()) return false;
     if (!createSyncObjects()) return false;
     if (!createDescriptorPool()) return false;
 
-    RFE_LOG("RFE", "Vulkan initialized (%ux%u, HDR RGBA16F + Bloom %ux%u, swapImages=%zu)",
-            swapExtent_.width, swapExtent_.height, bloomExtent_.width, bloomExtent_.height, swapImages_.size());
+    RFE_LOG("RFE", "Vulkan initialized (%ux%u, HDR RGBA16F + Bloom %ux%u, swapImages=%zu, GPU Timestamps=%s)",
+            swapExtent_.width, swapExtent_.height, bloomExtent_.width, bloomExtent_.height,
+            swapImages_.size(), timestampsSupported_ ? "ON" : "OFF");
     return true;
 }
 
@@ -50,6 +53,10 @@ void VulkanContext::shutdown() {
 
         if (descriptorPool_) vkDestroyDescriptorPool(device_, descriptorPool_, nullptr);
         for (int i = 0; i < kMaxFramesInFlight; ++i) {
+            if (timestampPools_[i]) {
+                vkDestroyQueryPool(device_, timestampPools_[i], nullptr);
+                timestampPools_[i] = VK_NULL_HANDLE;
+            }
             if (i < (int)imageAvailSems_.size() && imageAvailSems_[i]) vkDestroySemaphore(device_, imageAvailSems_[i], nullptr);
             if (i < (int)inFlightFences_.size() && inFlightFences_[i]) vkDestroyFence(device_, inFlightFences_[i], nullptr);
         }
@@ -157,7 +164,18 @@ bool VulkanContext::pickPhysicalDevice() {
 
     VkPhysicalDeviceProperties props;
     vkGetPhysicalDeviceProperties(physDevice_, &props);
-    RFE_LOG("Vulkan", "GPU: %s (Driver %u)", props.deviceName, props.driverVersion);
+    timestampPeriodNs_ = props.limits.timestampPeriod;
+    // Verify graphics queue family supports hardware GPU timestamps
+    {
+        uint32_t qCount = 0;
+        vkGetPhysicalDeviceQueueFamilyProperties(physDevice_, &qCount, nullptr);
+        std::vector<VkQueueFamilyProperties> qProps(qCount);
+        vkGetPhysicalDeviceQueueFamilyProperties(physDevice_, &qCount, qProps.data());
+        timestampsSupported_ = (graphicsFamily_ < qCount)
+                            && (qProps[graphicsFamily_].timestampValidBits > 0)
+                            && (timestampPeriodNs_ > 0.0f);
+    }
+    RFE_LOG("Vulkan", "GPU: %s (Driver %u, tsPeriod=%.2fns)", props.deviceName, props.driverVersion, timestampPeriodNs_);
     return true;
 }
 
@@ -614,6 +632,72 @@ bool VulkanContext::createCommandPoolAndBuffers() {
     return vkAllocateCommandBuffers(device_, &cbai, commandBuffers_.data()) == VK_SUCCESS;
 }
 
+bool VulkanContext::createTimestampQueries() {
+    if (!timestampsSupported_) return true;
+    VkQueryPoolCreateInfo qpci{};
+    qpci.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+    qpci.queryType = VK_QUERY_TYPE_TIMESTAMP;
+    qpci.queryCount = kTimestampQueriesPerFrame;
+    for (int i = 0; i < kMaxFramesInFlight; ++i) {
+        if (vkCreateQueryPool(device_, &qpci, nullptr, &timestampPools_[i]) != VK_SUCCESS) {
+            timestampsSupported_ = false;
+            return true; // Non-fatal fallback
+        }
+        timestampPoolRecorded_[i] = false;
+    }
+    return true;
+}
+
+void VulkanContext::readBackTimestamps(uint32_t frameIdx) {
+    if (!timestampsSupported_ || !timestampPoolRecorded_[frameIdx]) return;
+    uint64_t ts[kTimestampQueriesPerFrame]{};
+    VkResult res = vkGetQueryPoolResults(
+        device_, timestampPools_[frameIdx], 0, kTimestampQueriesPerFrame,
+        sizeof(ts), ts, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT
+    );
+    if (res != VK_SUCCESS) return;
+
+    auto deltaMs = [&](uint32_t qStart, uint32_t qEnd) -> float {
+        if (ts[qEnd] < ts[qStart]) return 0.0f;
+        double ns = static_cast<double>(ts[qEnd] - ts[qStart]) * static_cast<double>(timestampPeriodNs_);
+        return static_cast<float>(ns * 1e-6);
+    };
+
+    float totalMs  = deltaMs(0, 1);
+    float cloudsMs = deltaMs(2 + 2 * static_cast<uint32_t>(GpuPass::CloudsV2),   3 + 2 * static_cast<uint32_t>(GpuPass::CloudsV2));
+    float terrMs   = deltaMs(2 + 2 * static_cast<uint32_t>(GpuPass::Terrain),    3 + 2 * static_cast<uint32_t>(GpuPass::Terrain));
+    float meshMs   = deltaMs(2 + 2 * static_cast<uint32_t>(GpuPass::Meshes),     3 + 2 * static_cast<uint32_t>(GpuPass::Meshes));
+    float skyMs    = deltaMs(2 + 2 * static_cast<uint32_t>(GpuPass::SkyAndSnow), 3 + 2 * static_cast<uint32_t>(GpuPass::SkyAndSnow));
+    float bloomMs  = deltaMs(2 + 2 * static_cast<uint32_t>(GpuPass::Bloom),      3 + 2 * static_cast<uint32_t>(GpuPass::Bloom));
+    float postMs   = deltaMs(2 + 2 * static_cast<uint32_t>(GpuPass::PostAndHud), 3 + 2 * static_cast<uint32_t>(GpuPass::PostAndHud));
+
+    float alpha = gpuTimings_.valid ? 0.12f : 1.0f;
+    gpuTimings_.totalGpuMs = gpuTimings_.totalGpuMs * (1.0f - alpha) + totalMs * alpha;
+    gpuTimings_.cloudsMs   = gpuTimings_.cloudsMs   * (1.0f - alpha) + cloudsMs * alpha;
+    gpuTimings_.terrainMs  = gpuTimings_.terrainMs  * (1.0f - alpha) + terrMs * alpha;
+    gpuTimings_.meshesMs   = gpuTimings_.meshesMs   * (1.0f - alpha) + meshMs * alpha;
+    gpuTimings_.skySnowMs  = gpuTimings_.skySnowMs  * (1.0f - alpha) + skyMs * alpha;
+    gpuTimings_.bloomMs    = gpuTimings_.bloomMs    * (1.0f - alpha) + bloomMs * alpha;
+    gpuTimings_.postHudMs  = gpuTimings_.postHudMs  * (1.0f - alpha) + postMs * alpha;
+    gpuTimings_.valid = true;
+}
+
+void VulkanContext::markPassStart(VkCommandBuffer cmd, GpuPass pass) {
+    if (!timestampsSupported_ || !timestampPools_[currentFrame_]) return;
+    uint32_t q = 2u + 2u * static_cast<uint32_t>(pass);
+    if (q < kTimestampQueriesPerFrame) {
+        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, timestampPools_[currentFrame_], q);
+    }
+}
+
+void VulkanContext::markPassEnd(VkCommandBuffer cmd, GpuPass pass) {
+    if (!timestampsSupported_ || !timestampPools_[currentFrame_]) return;
+    uint32_t q = 3u + 2u * static_cast<uint32_t>(pass);
+    if (q < kTimestampQueriesPerFrame) {
+        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, timestampPools_[currentFrame_], q);
+    }
+}
+
 bool VulkanContext::createSyncObjects() {
     imageAvailSems_.resize(kMaxFramesInFlight, VK_NULL_HANDLE);
     inFlightFences_.resize(kMaxFramesInFlight, VK_NULL_HANDLE);
@@ -635,13 +719,13 @@ bool VulkanContext::createSyncObjects() {
 
 bool VulkanContext::createDescriptorPool() {
     VkDescriptorPoolSize sizes[] = {
-        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 32},
-        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 64}
+        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 64},
+        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 128}
     };
     VkDescriptorPoolCreateInfo dpci{};
     dpci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     dpci.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
-    dpci.maxSets = 96;
+    dpci.maxSets = 128;
     dpci.poolSizeCount = 2;
     dpci.pPoolSizes = sizes;
     return vkCreateDescriptorPool(device_, &dpci, nullptr, &descriptorPool_) == VK_SUCCESS;
@@ -709,6 +793,8 @@ bool VulkanContext::beginFrameCommands(uint32_t& outImageIndex, VkCommandBuffer&
         return false;
     }
     vkWaitForFences(device_, 1, &inFlightFences_[currentFrame_], VK_TRUE, UINT64_MAX);
+    // RFE 0.6.9: Stall-free GPU timestamp readback from the now-completed previous use of this frame slot!
+    readBackTimestamps(currentFrame_);
     VkResult res = vkAcquireNextImageKHR(device_, swapchain_, UINT64_MAX, imageAvailSems_[currentFrame_], VK_NULL_HANDLE, &outImageIndex);
     if (res == VK_ERROR_OUT_OF_DATE_KHR) {
         recreateSwapchain();
@@ -725,6 +811,10 @@ bool VulkanContext::beginFrameCommands(uint32_t& outImageIndex, VkCommandBuffer&
 
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     vkBeginCommandBuffer(outCmd, &bi);
+    if (timestampsSupported_ && timestampPools_[currentFrame_]) {
+        vkCmdResetQueryPool(outCmd, timestampPools_[currentFrame_], 0, kTimestampQueriesPerFrame);
+        vkCmdWriteTimestamp(outCmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, timestampPools_[currentFrame_], 0);
+    }
     return true;
 }
 
@@ -843,6 +933,10 @@ void VulkanContext::beginPresentPass(VkCommandBuffer cmd, uint32_t imageIndex) {
 void VulkanContext::endFrame(uint32_t imageIndex) {
     VkCommandBuffer cmd = commandBuffers_[currentFrame_];
     vkCmdEndRenderPass(cmd);
+    if (timestampsSupported_ && timestampPools_[currentFrame_]) {
+        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, timestampPools_[currentFrame_], 1);
+        timestampPoolRecorded_[currentFrame_] = true;
+    }
     vkEndCommandBuffer(cmd);
 
     VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
@@ -922,12 +1016,19 @@ void VulkanContext::destroyBuffer(Buffer& buf) const {
 }
 
 VkCommandBuffer VulkanContext::beginSingleTimeCommands() const {
+    if (commandPool_ == VK_NULL_HANDLE) {
+        std::cerr << "[RFE] FATAL: beginSingleTimeCommands called before commandPool_ was created!\n";
+        return VK_NULL_HANDLE;
+    }
     VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
     ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     ai.commandPool = commandPool_;
     ai.commandBufferCount = 1;
-    VkCommandBuffer cmd;
-    vkAllocateCommandBuffers(device_, &ai, &cmd);
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    if (vkAllocateCommandBuffers(device_, &ai, &cmd) != VK_SUCCESS || cmd == VK_NULL_HANDLE) {
+        std::cerr << "[RFE] vkAllocateCommandBuffers failed in beginSingleTimeCommands\n";
+        return VK_NULL_HANDLE;
+    }
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(cmd, &bi);
@@ -935,6 +1036,7 @@ VkCommandBuffer VulkanContext::beginSingleTimeCommands() const {
 }
 
 void VulkanContext::endSingleTimeCommands(VkCommandBuffer cmd) const {
+    if (cmd == VK_NULL_HANDLE) return;
     vkEndCommandBuffer(cmd);
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     si.commandBufferCount = 1;
