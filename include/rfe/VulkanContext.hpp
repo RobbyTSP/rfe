@@ -37,6 +37,9 @@ public:
 
     void handleResize();
     bool beginFrame(uint32_t& outImageIndex, VkCommandBuffer& outCmd);
+    // RFE 0.6.0: Offscreen RGBA16F HDR -> Half-Res Bloom Ping-Pong -> Swapchain Present + HUD
+    void beginBloomPass(VkCommandBuffer cmd, int pingPongIdx);
+    void beginPresentPass(VkCommandBuffer cmd, uint32_t imageIndex);
     void endFrame(uint32_t imageIndex);
     void waitIdle() const;
 
@@ -61,7 +64,14 @@ public:
     VkDevice device() const { return device_; }
     VkPhysicalDevice physicalDevice() const { return physDevice_; }
     VkRenderPass renderPass() const { return renderPass_; }
+    VkRenderPass hdrRenderPass() const { return hdrRenderPass_; }
+    VkRenderPass bloomRenderPass() const { return bloomRenderPass_; }
+    VkImageView hdrImageView() const { return hdrView_; }
+    VkImageView bloomImageView(int idx) const { return bloomViews_[idx & 1]; }
+    VkSampler hdrSampler() const { return hdrSampler_; }
     VkExtent2D swapchainExtent() const { return swapExtent_; }
+    VkExtent2D bloomExtent() const { return bloomExtent_; }
+    uint64_t swapchainGeneration() const { return swapchainGen_; }
     VkDescriptorPool descriptorPool() const { return descriptorPool_; }
     uint32_t currentFrame() const { return currentFrame_; }
 
@@ -89,8 +99,25 @@ private:
     VkFormat depthFormat_ = VK_FORMAT_D32_SFLOAT;
 
     VkRenderPass renderPass_ = VK_NULL_HANDLE;
+    VkRenderPass hdrRenderPass_ = VK_NULL_HANDLE;
+    VkRenderPass bloomRenderPass_ = VK_NULL_HANDLE;
     VkCommandPool commandPool_ = VK_NULL_HANDLE;
     VkDescriptorPool descriptorPool_ = VK_NULL_HANDLE;
+
+    // RFE 0.6.0: RGBA16F Offscreen HDR Scene + Dual Half-Res Bloom Ping-Pong Targets
+    VkFormat hdrFormat_ = VK_FORMAT_R16G16B16A16_SFLOAT;
+    VkImage hdrImage_ = VK_NULL_HANDLE;
+    VkDeviceMemory hdrMemory_ = VK_NULL_HANDLE;
+    VkImageView hdrView_ = VK_NULL_HANDLE;
+    VkFramebuffer hdrFramebuffer_ = VK_NULL_HANDLE;
+    VkSampler hdrSampler_ = VK_NULL_HANDLE;
+
+    VkExtent2D bloomExtent_{720, 450};
+    VkImage bloomImages_[2]{VK_NULL_HANDLE, VK_NULL_HANDLE};
+    VkDeviceMemory bloomMemories_[2]{VK_NULL_HANDLE, VK_NULL_HANDLE};
+    VkImageView bloomViews_[2]{VK_NULL_HANDLE, VK_NULL_HANDLE};
+    VkFramebuffer bloomFramebuffers_[2]{VK_NULL_HANDLE, VK_NULL_HANDLE};
+    uint64_t swapchainGen_ = 1;
 
     std::vector<VkCommandBuffer> commandBuffers_;
     std::vector<VkSemaphore> imageAvailSems_;
@@ -105,6 +132,7 @@ private:
     bool createLogicalDevice();
     bool createSwapchain();
     bool createDepthResources();
+    bool createHdrResources();
     bool createRenderPass();
     bool createFramebuffers();
     bool createCommandPoolAndBuffers();

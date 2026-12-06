@@ -32,12 +32,14 @@ bool VulkanContext::init(Window& window) {
     if (!createSwapchain()) return false;
     if (!createDepthResources()) return false;
     if (!createRenderPass()) return false;
+    if (!createHdrResources()) return false;
     if (!createFramebuffers()) return false;
     if (!createCommandPoolAndBuffers()) return false;
     if (!createSyncObjects()) return false;
     if (!createDescriptorPool()) return false;
 
-    RFE_LOG("RFE", "Vulkan initialized (%ux%u, swapImages=%zu)", swapExtent_.width, swapExtent_.height, swapImages_.size());
+    RFE_LOG("RFE", "Vulkan initialized (%ux%u, HDR RGBA16F + Bloom %ux%u, swapImages=%zu)",
+            swapExtent_.width, swapExtent_.height, bloomExtent_.width, bloomExtent_.height, swapImages_.size());
     return true;
 }
 
@@ -52,6 +54,9 @@ void VulkanContext::shutdown() {
             if (i < (int)inFlightFences_.size() && inFlightFences_[i]) vkDestroyFence(device_, inFlightFences_[i], nullptr);
         }
         if (commandPool_) vkDestroyCommandPool(device_, commandPool_, nullptr);
+        if (hdrSampler_) vkDestroySampler(device_, hdrSampler_, nullptr);
+        if (bloomRenderPass_) vkDestroyRenderPass(device_, bloomRenderPass_, nullptr);
+        if (hdrRenderPass_) vkDestroyRenderPass(device_, hdrRenderPass_, nullptr);
         if (renderPass_) vkDestroyRenderPass(device_, renderPass_, nullptr);
         vkDestroyDevice(device_, nullptr);
         device_ = VK_NULL_HANDLE;
@@ -374,7 +379,181 @@ bool VulkanContext::createRenderPass() {
     rpci.dependencyCount = 1;
     rpci.pDependencies = &dep;
 
-    return vkCreateRenderPass(device_, &rpci, nullptr, &renderPass_) == VK_SUCCESS;
+    if (vkCreateRenderPass(device_, &rpci, nullptr, &renderPass_) != VK_SUCCESS) return false;
+
+    // RFE 0.6.0: Offscreen RGBA16F HDR Scene Render Pass (Color RGBA16F -> SHADER_READ_ONLY_OPTIMAL + D32 Depth)
+    {
+        VkAttachmentDescription hdrColor{};
+        hdrColor.format = hdrFormat_;
+        hdrColor.samples = VK_SAMPLE_COUNT_1_BIT;
+        hdrColor.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        hdrColor.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        hdrColor.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        hdrColor.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        hdrColor.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        hdrColor.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+        VkAttachmentReference cRef{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+        VkAttachmentReference dRef{1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
+        VkSubpassDescription hSub{};
+        hSub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+        hSub.colorAttachmentCount = 1;
+        hSub.pColorAttachments = &cRef;
+        hSub.pDepthStencilAttachment = &dRef;
+
+        VkSubpassDependency hDeps[2]{};
+        hDeps[0].srcSubpass = VK_SUBPASS_EXTERNAL;
+        hDeps[0].dstSubpass = 0;
+        hDeps[0].srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+        hDeps[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+        hDeps[0].srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        hDeps[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+
+        hDeps[1].srcSubpass = 0;
+        hDeps[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+        hDeps[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        hDeps[1].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+        hDeps[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        hDeps[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+
+        VkAttachmentDescription hAtts[] = {hdrColor, depthAtt};
+        VkRenderPassCreateInfo hrpci{};
+        hrpci.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+        hrpci.attachmentCount = 2;
+        hrpci.pAttachments = hAtts;
+        hrpci.subpassCount = 1;
+        hrpci.pSubpasses = &hSub;
+        hrpci.dependencyCount = 2;
+        hrpci.pDependencies = hDeps;
+        if (vkCreateRenderPass(device_, &hrpci, nullptr, &hdrRenderPass_) != VK_SUCCESS) return false;
+    }
+
+    // RFE 0.6.0: Half-Res RGBA16F Bloom Ping-Pong Render Pass (Color-Only -> SHADER_READ_ONLY_OPTIMAL)
+    {
+        VkAttachmentDescription bColor{};
+        bColor.format = hdrFormat_;
+        bColor.samples = VK_SAMPLE_COUNT_1_BIT;
+        bColor.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        bColor.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        bColor.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        bColor.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        bColor.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        bColor.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+        VkAttachmentReference cRef{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+        VkSubpassDescription bSub{};
+        bSub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+        bSub.colorAttachmentCount = 1;
+        bSub.pColorAttachments = &cRef;
+
+        VkSubpassDependency bDeps[2]{};
+        bDeps[0].srcSubpass = VK_SUBPASS_EXTERNAL;
+        bDeps[0].dstSubpass = 0;
+        bDeps[0].srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        bDeps[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        bDeps[0].srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        bDeps[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+
+        bDeps[1].srcSubpass = 0;
+        bDeps[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+        bDeps[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        bDeps[1].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+        bDeps[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        bDeps[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+
+        VkRenderPassCreateInfo brpci{};
+        brpci.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+        brpci.attachmentCount = 1;
+        brpci.pAttachments = &bColor;
+        brpci.subpassCount = 1;
+        brpci.pSubpasses = &bSub;
+        brpci.dependencyCount = 2;
+        brpci.pDependencies = bDeps;
+        if (vkCreateRenderPass(device_, &brpci, nullptr, &bloomRenderPass_) != VK_SUCCESS) return false;
+    }
+
+    // Shared linear clamp-to-edge sampler for HDR scene & bloom passes
+    if (!hdrSampler_) {
+        VkSamplerCreateInfo sci{};
+        sci.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+        sci.magFilter = VK_FILTER_LINEAR;
+        sci.minFilter = VK_FILTER_LINEAR;
+        sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+        sci.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        sci.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        sci.maxLod = 1.0f;
+        if (vkCreateSampler(device_, &sci, nullptr, &hdrSampler_) != VK_SUCCESS) return false;
+    }
+    return true;
+}
+
+bool VulkanContext::createHdrResources() {
+    auto createColorTarget = [&](uint32_t w, uint32_t h, VkImage& img, VkDeviceMemory& mem, VkImageView& view) -> bool {
+        VkImageCreateInfo ici{};
+        ici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+        ici.imageType = VK_IMAGE_TYPE_2D;
+        ici.extent = {w, h, 1};
+        ici.mipLevels = 1;
+        ici.arrayLayers = 1;
+        ici.format = hdrFormat_;
+        ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+        ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        ici.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        ici.samples = VK_SAMPLE_COUNT_1_BIT;
+        ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        if (vkCreateImage(device_, &ici, nullptr, &img) != VK_SUCCESS) return false;
+
+        VkMemoryRequirements req{};
+        vkGetImageMemoryRequirements(device_, img, &req);
+        VkMemoryAllocateInfo ai{};
+        ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        ai.allocationSize = req.size;
+        ai.memoryTypeIndex = findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        if (ai.memoryTypeIndex == UINT32_MAX) return false;
+        if (vkAllocateMemory(device_, &ai, nullptr, &mem) != VK_SUCCESS) return false;
+        vkBindImageMemory(device_, img, mem, 0);
+
+        VkImageViewCreateInfo vci{};
+        vci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        vci.image = img;
+        vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vci.format = hdrFormat_;
+        vci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        vci.subresourceRange.levelCount = 1;
+        vci.subresourceRange.layerCount = 1;
+        return vkCreateImageView(device_, &vci, nullptr, &view) == VK_SUCCESS;
+    };
+
+    if (!createColorTarget(swapExtent_.width, swapExtent_.height, hdrImage_, hdrMemory_, hdrView_)) return false;
+    {
+        VkImageView atts[] = {hdrView_, depthView_};
+        VkFramebufferCreateInfo fbci{};
+        fbci.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+        fbci.renderPass = hdrRenderPass_;
+        fbci.attachmentCount = 2;
+        fbci.pAttachments = atts;
+        fbci.width = swapExtent_.width;
+        fbci.height = swapExtent_.height;
+        fbci.layers = 1;
+        if (vkCreateFramebuffer(device_, &fbci, nullptr, &hdrFramebuffer_) != VK_SUCCESS) return false;
+    }
+
+    bloomExtent_.width = std::max(1u, swapExtent_.width / 2);
+    bloomExtent_.height = std::max(1u, swapExtent_.height / 2);
+    for (int i = 0; i < 2; ++i) {
+        if (!createColorTarget(bloomExtent_.width, bloomExtent_.height, bloomImages_[i], bloomMemories_[i], bloomViews_[i])) return false;
+        VkFramebufferCreateInfo fbci{};
+        fbci.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+        fbci.renderPass = bloomRenderPass_;
+        fbci.attachmentCount = 1;
+        fbci.pAttachments = &bloomViews_[i];
+        fbci.width = bloomExtent_.width;
+        fbci.height = bloomExtent_.height;
+        fbci.layers = 1;
+        if (vkCreateFramebuffer(device_, &fbci, nullptr, &bloomFramebuffers_[i]) != VK_SUCCESS) return false;
+    }
+    return true;
 }
 
 bool VulkanContext::createFramebuffers() {
@@ -444,6 +623,22 @@ bool VulkanContext::createDescriptorPool() {
 }
 
 void VulkanContext::cleanupSwapchain() {
+    for (int i = 0; i < 2; ++i) {
+        if (bloomFramebuffers_[i]) vkDestroyFramebuffer(device_, bloomFramebuffers_[i], nullptr);
+        if (bloomViews_[i]) vkDestroyImageView(device_, bloomViews_[i], nullptr);
+        if (bloomImages_[i]) vkDestroyImage(device_, bloomImages_[i], nullptr);
+        if (bloomMemories_[i]) vkFreeMemory(device_, bloomMemories_[i], nullptr);
+        bloomFramebuffers_[i] = VK_NULL_HANDLE;
+        bloomViews_[i] = VK_NULL_HANDLE;
+        bloomImages_[i] = VK_NULL_HANDLE;
+        bloomMemories_[i] = VK_NULL_HANDLE;
+    }
+    if (hdrFramebuffer_) vkDestroyFramebuffer(device_, hdrFramebuffer_, nullptr);
+    if (hdrView_) vkDestroyImageView(device_, hdrView_, nullptr);
+    if (hdrImage_) vkDestroyImage(device_, hdrImage_, nullptr);
+    if (hdrMemory_) vkFreeMemory(device_, hdrMemory_, nullptr);
+    hdrFramebuffer_ = VK_NULL_HANDLE; hdrView_ = VK_NULL_HANDLE; hdrImage_ = VK_NULL_HANDLE; hdrMemory_ = VK_NULL_HANDLE;
+
     for (auto fb : framebuffers_) vkDestroyFramebuffer(device_, fb, nullptr);
     framebuffers_.clear();
     if (depthView_) vkDestroyImageView(device_, depthView_, nullptr);
@@ -469,7 +664,9 @@ void VulkanContext::recreateSwapchain() {
     cleanupSwapchain();
     if (!createSwapchain()) return;
     if (!createDepthResources()) return;
+    if (!createHdrResources()) return;
     createFramebuffers();
+    ++swapchainGen_;
 }
 
 bool VulkanContext::beginFrame(uint32_t& outImageIndex, VkCommandBuffer& outCmd) {
@@ -496,13 +693,14 @@ bool VulkanContext::beginFrame(uint32_t& outImageIndex, VkCommandBuffer& outCmd)
     vkBeginCommandBuffer(outCmd, &bi);
 
     VkClearValue clears[2]{};
-    clears[0].color = {{0.02f, 0.04f, 0.09f, 1.0f}};
+    clears[0].color = {{0.01f, 0.02f, 0.05f, 1.0f}};
     clears[1].depthStencil = {1.0f, 0};
 
+    // RFE 0.6.0: Begin offscreen RGBA16F HDR scene pass
     VkRenderPassBeginInfo rpbi{};
     rpbi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-    rpbi.renderPass = renderPass_;
-    rpbi.framebuffer = framebuffers_[outImageIndex];
+    rpbi.renderPass = hdrRenderPass_;
+    rpbi.framebuffer = hdrFramebuffer_;
     rpbi.renderArea.offset = {0, 0};
     rpbi.renderArea.extent = swapExtent_;
     rpbi.clearValueCount = 2;
@@ -523,6 +721,60 @@ bool VulkanContext::beginFrame(uint32_t& outImageIndex, VkCommandBuffer& outCmd)
     VkRect2D sc{{0, 0}, swapExtent_};
     vkCmdSetScissor(outCmd, 0, 1, &sc);
     return true;
+}
+
+void VulkanContext::beginBloomPass(VkCommandBuffer cmd, int pingPongIdx) {
+    vkCmdEndRenderPass(cmd);
+    VkRenderPassBeginInfo rpbi{};
+    rpbi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+    rpbi.renderPass = bloomRenderPass_;
+    rpbi.framebuffer = bloomFramebuffers_[pingPongIdx & 1];
+    rpbi.renderArea.offset = {0, 0};
+    rpbi.renderArea.extent = bloomExtent_;
+    rpbi.clearValueCount = 0;
+    vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
+
+    VkViewport vp{};
+    vp.x = 0.0f;
+    vp.y = 0.0f;
+    vp.width = static_cast<float>(bloomExtent_.width);
+    vp.height = static_cast<float>(bloomExtent_.height);
+    vp.minDepth = 0.0f;
+    vp.maxDepth = 1.0f;
+    vkCmdSetViewport(cmd, 0, 1, &vp);
+
+    VkRect2D sc{{0, 0}, bloomExtent_};
+    vkCmdSetScissor(cmd, 0, 1, &sc);
+}
+
+void VulkanContext::beginPresentPass(VkCommandBuffer cmd, uint32_t imageIndex) {
+    vkCmdEndRenderPass(cmd);
+    VkClearValue clears[2]{};
+    clears[0].color = {{0.0f, 0.0f, 0.0f, 1.0f}};
+    clears[1].depthStencil = {1.0f, 0};
+
+    VkRenderPassBeginInfo rpbi{};
+    rpbi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+    rpbi.renderPass = renderPass_;
+    rpbi.framebuffer = framebuffers_[imageIndex];
+    rpbi.renderArea.offset = {0, 0};
+    rpbi.renderArea.extent = swapExtent_;
+    rpbi.clearValueCount = 2;
+    rpbi.pClearValues = clears;
+    vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
+
+    // Negative viewport height keeps HudRenderer coordinates 100% consistent
+    VkViewport vp{};
+    vp.x = 0.0f;
+    vp.y = static_cast<float>(swapExtent_.height);
+    vp.width = static_cast<float>(swapExtent_.width);
+    vp.height = -static_cast<float>(swapExtent_.height);
+    vp.minDepth = 0.0f;
+    vp.maxDepth = 1.0f;
+    vkCmdSetViewport(cmd, 0, 1, &vp);
+
+    VkRect2D sc{{0, 0}, swapExtent_};
+    vkCmdSetScissor(cmd, 0, 1, &sc);
 }
 
 void VulkanContext::endFrame(uint32_t imageIndex) {
