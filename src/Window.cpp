@@ -23,6 +23,7 @@ Key keysymToRfeKey(KeySym ks) {
         case XK_f: case XK_F: return Key::F;
         case XK_g: case XK_G: return Key::G;
         case XK_h: case XK_H: return Key::H;
+        case XK_j: case XK_J: return Key::J;
         case XK_k: case XK_K: return Key::K;
         case XK_l: case XK_L: return Key::L;
         case XK_m: case XK_M: return Key::M;
@@ -33,6 +34,7 @@ Key keysymToRfeKey(KeySym ks) {
         case XK_c: case XK_C: return Key::C;
         case XK_b: case XK_B: return Key::B;
         case XK_r: case XK_R: return Key::R;
+        case XK_x: case XK_X: return Key::X;
         case XK_space:        return Key::Space;
         case XK_Shift_L:      return Key::LShift;
         case XK_Control_L:

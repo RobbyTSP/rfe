@@ -777,6 +777,31 @@ Mesh Mesh::createTentSnowPlatform(const VulkanContext& ctx, float radius) {
     return m;
 }
 
+Mesh Mesh::createFlareStick(const VulkanContext& ctx) {
+    std::vector<MeshVertex> verts;
+    std::vector<uint32_t> indices;
+
+    // Compact red pyrotechnic rescue flare body (uv.y <= 0.4) + blazing magnesium tip (uv.y >= 0.7)
+    addCylinderY(verts, indices, {0.0f, 0.0f, 0.0f}, 0.024f, 0.024f, 0.24f, 10);
+    for (auto& v : verts) v.uv.y = 0.2f;
+    size_t tipStart = verts.size();
+    addEllipsoid(verts, indices, {0.0f, 0.255f, 0.0f}, {0.036f, 0.042f, 0.036f}, 6, 10);
+    for (size_t i = tipStart; i < verts.size(); ++i) verts[i].uv.y = 0.9f;
+
+    Mesh m;
+    m.upload(ctx, verts, indices);
+    return m;
+}
+
+Mesh Mesh::createSmokePuff(const VulkanContext& ctx) {
+    std::vector<MeshVertex> verts;
+    std::vector<uint32_t> indices;
+    addEllipsoid(verts, indices, {0.0f, 0.0f, 0.0f}, {0.35f, 0.28f, 0.35f}, 6, 10);
+    Mesh m;
+    m.upload(ctx, verts, indices);
+    return m;
+}
+
 Mesh Mesh::createFlagPole(const VulkanContext& ctx, float height) {
     std::vector<MeshVertex> verts;
     std::vector<uint32_t> indices;

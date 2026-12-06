@@ -436,6 +436,39 @@ std::vector<int16_t> synthStoveHiss(uint32_t seed) {
     return toPcm16(buf);
 }
 
+// RFE 0.6.1: Crisp tactile headlamp switch click ([X])
+std::vector<int16_t> synthHeadlampClick(uint32_t seed) {
+    const int n = static_cast<int>(kSampleRate * 0.09f);
+    std::vector<float> buf(n, 0.0f);
+    for (int i = 0; i < n; ++i) {
+        float t = static_cast<float>(i) / static_cast<float>(kSampleRate);
+        float nz = xorshiftNoise(seed);
+        float snap = std::sin(kTwoPi * 2650.0f * t) * std::exp(-t * 110.0f) * 0.55f
+                   + nz * std::exp(-t * 140.0f) * 0.45f;
+        float latch = (t > 0.025f) ? std::sin(kTwoPi * 1950.0f * (t - 0.025f)) * std::exp(-(t - 0.025f) * 95.0f) * 0.35f : 0.0f;
+        buf[i] = std::clamp(snap + latch, -0.95f, 0.95f);
+    }
+    return toPcm16(buf);
+}
+
+// RFE 0.6.1: Pyrotechnic rescue flare strike pop + fierce magnesium sizzle ([J])
+std::vector<int16_t> synthFlareIgnite(uint32_t seed) {
+    const int n = static_cast<int>(kSampleRate * 2.2f);
+    std::vector<float> buf(n, 0.0f);
+    float lp = 0.0f;
+    for (int i = 0; i < n; ++i) {
+        float t = static_cast<float>(i) / static_cast<float>(kSampleRate);
+        float nz = xorshiftNoise(seed);
+        lp += 0.22f * (nz - lp);
+        float pop = (nz * 0.8f + std::sin(kTwoPi * 240.0f * t) * 0.5f) * std::exp(-t * 38.0f);
+        float sizzleEnv = std::min(1.0f, t / 0.06f) * std::exp(-std::max(0.0f, t - 0.35f) * 1.15f);
+        float crackle = ((seed & 0x3Fu) == 0u) ? nz * 0.55f : 0.0f;
+        float burn = ((nz - lp) * 0.68f + lp * 0.35f + crackle) * sizzleEnv;
+        buf[i] = std::clamp(pop * 0.85f + burn * 0.72f, -0.96f, 0.96f);
+    }
+    return toPcm16(buf);
+}
+
 } // namespace
 
 AudioEngine::~AudioEngine() { shutdown(); }
@@ -510,6 +543,8 @@ bool AudioEngine::init() {
     bufAvalanche_    = createMonoBuffer(synthAvalanche(0x55AA33CCu), kSampleRate);
     bufRadioClick_   = createMonoBuffer(synthRadioClick(0x10203040u), kSampleRate);
     bufTentZipper_   = createMonoBuffer(synthTentZipper(0x55117733u), kSampleRate);
+    bufHeadlampClick_= createMonoBuffer(synthHeadlampClick(0x61616161u), kSampleRate);
+    bufFlareIgnite_  = createMonoBuffer(synthFlareIgnite(0xF1A2E061u), kSampleRate);
     bufO2Mask_       = createMonoBuffer(synthO2Mask(0x42424242u), kSampleRate);
     bufThermos_      = createMonoBuffer(synthThermos(0x77777777u), kSampleRate);
 
@@ -662,14 +697,14 @@ void AudioEngine::shutdown() {
     ALuint bufs[] = {
         bufWindLow_, bufWindHowl_, bufRain_, bufTentFlap_, bufCampBeacon_, bufHeartbeat_, bufBreath_, bufStoveHiss_,
         bufFootstep_, bufFootstepIce_, bufFootstepRock_, bufIceAxe_, bufThunder_,
-        bufGlacierCrack_, bufAvalanche_, bufRadioClick_, bufTentZipper_, bufO2Mask_, bufThermos_
+        bufGlacierCrack_, bufAvalanche_, bufRadioClick_, bufTentZipper_, bufHeadlampClick_, bufFlareIgnite_, bufO2Mask_, bufThermos_
     };
     for (ALuint b : bufs) {
         if (b) alDeleteBuffers(1, &b);
     }
     bufWindLow_ = bufWindHowl_ = bufRain_ = bufTentFlap_ = bufCampBeacon_ = bufHeartbeat_ = bufBreath_ = bufStoveHiss_ = 0;
     bufFootstep_ = bufFootstepIce_ = bufFootstepRock_ = bufIceAxe_ = bufThunder_ = 0;
-    bufGlacierCrack_ = bufAvalanche_ = bufRadioClick_ = bufTentZipper_ = bufO2Mask_ = bufThermos_ = 0;
+    bufGlacierCrack_ = bufAvalanche_ = bufRadioClick_ = bufTentZipper_ = bufHeadlampClick_ = bufFlareIgnite_ = bufO2Mask_ = bufThermos_ = 0;
 
     alcMakeContextCurrent(nullptr);
     if (context_) {
@@ -1080,6 +1115,28 @@ void AudioEngine::triggerTentZipper() {
     alSourcePlay(srcGear_);
 }
 
+void AudioEngine::triggerHeadlampClick() {
+    if (!initialized_ || !srcGear_ || !bufHeadlampClick_) return;
+    alSourceStop(srcGear_);
+    alSourcei(srcGear_, AL_BUFFER, static_cast<ALint>(bufHeadlampClick_));
+    alSourcef(srcGear_, AL_GAIN, 0.65f);
+    alSourcef(srcGear_, AL_PITCH, 0.96f + nextRandF() * 0.08f);
+    alSourcePlay(srcGear_);
+}
+
+void AudioEngine::triggerFlareIgnite(const glm::vec3& worldPos) {
+    if (!initialized_ || !bufFlareIgnite_) return;
+    DelayedEvent ev;
+    ev.worldPos = worldPos;
+    ev.buffer = bufFlareIgnite_;
+    ev.gain = 0.85f;
+    ev.pitch = 0.95f + nextRandF() * 0.10f;
+    ev.refDist = 8.0f;
+    ev.maxDist = 180.0f;
+    ev.rolloff = 0.85f;
+    playEventNow(ev);
+}
+
 void AudioEngine::triggerFootstep() {
     triggerFootstepAt(listenerPos_ + glm::vec3(0.0f, -1.6f, 0.0f));
 }
@@ -1127,6 +1184,39 @@ std::vector<int16_t> synthStoveHiss(uint32_t seed) {
         buf[i] = std::clamp(hiss * gentleBurn * 0.42f, -0.95f, 0.95f);
     }
     crossfadeLoop(buf, kFade);
+    return toPcm16(buf);
+}
+
+// RFE 0.6.1: Crisp tactile headlamp switch click ([X])
+std::vector<int16_t> synthHeadlampClick(uint32_t seed) {
+    const int n = static_cast<int>(kSampleRate * 0.09f);
+    std::vector<float> buf(n, 0.0f);
+    for (int i = 0; i < n; ++i) {
+        float t = static_cast<float>(i) / static_cast<float>(kSampleRate);
+        float nz = xorshiftNoise(seed);
+        float snap = std::sin(kTwoPi * 2650.0f * t) * std::exp(-t * 110.0f) * 0.55f
+                   + nz * std::exp(-t * 140.0f) * 0.45f;
+        float latch = (t > 0.025f) ? std::sin(kTwoPi * 1950.0f * (t - 0.025f)) * std::exp(-(t - 0.025f) * 95.0f) * 0.35f : 0.0f;
+        buf[i] = std::clamp(snap + latch, -0.95f, 0.95f);
+    }
+    return toPcm16(buf);
+}
+
+// RFE 0.6.1: Pyrotechnic rescue flare strike pop + fierce magnesium sizzle ([J])
+std::vector<int16_t> synthFlareIgnite(uint32_t seed) {
+    const int n = static_cast<int>(kSampleRate * 2.2f);
+    std::vector<float> buf(n, 0.0f);
+    float lp = 0.0f;
+    for (int i = 0; i < n; ++i) {
+        float t = static_cast<float>(i) / static_cast<float>(kSampleRate);
+        float nz = xorshiftNoise(seed);
+        lp += 0.22f * (nz - lp);
+        float pop = (nz * 0.8f + std::sin(kTwoPi * 240.0f * t) * 0.5f) * std::exp(-t * 38.0f);
+        float sizzleEnv = std::min(1.0f, t / 0.06f) * std::exp(-std::max(0.0f, t - 0.35f) * 1.15f);
+        float crackle = ((seed & 0x3Fu) == 0u) ? nz * 0.55f : 0.0f;
+        float burn = ((nz - lp) * 0.68f + lp * 0.35f + crackle) * sizzleEnv;
+        buf[i] = std::clamp(pop * 0.85f + burn * 0.72f, -0.96f, 0.96f);
+    }
     return toPcm16(buf);
 }
 

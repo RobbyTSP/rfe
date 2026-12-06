@@ -59,6 +59,8 @@ public:
     void triggerAvalancheAt(const glm::vec3& worldPos);
     void triggerRadioClick();
     void triggerTentZipper();
+    void triggerHeadlampClick();
+    void triggerFlareIgnite(const glm::vec3& worldPos);
     void triggerO2Mask();
     void triggerThermos();
 
@@ -127,6 +129,8 @@ private:
     uint32_t bufAvalanche_ = 0;
     uint32_t bufRadioClick_ = 0;
     uint32_t bufTentZipper_ = 0;
+    uint32_t bufHeadlampClick_ = 0;
+    uint32_t bufFlareIgnite_ = 0;
     uint32_t bufO2Mask_ = 0;
     uint32_t bufThermos_ = 0;
 
