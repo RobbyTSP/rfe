@@ -20,7 +20,8 @@ constexpr double kPi = 3.14159265358979323846;
 inline float hash2(int x, int z) {
     uint32_t h = static_cast<uint32_t>(x) * 374761393u + static_cast<uint32_t>(z) * 668265263u;
     h = (h ^ (h >> 13u)) * 1274126177u;
-    return static_cast<float>((h ^ (h >> 16u)) & 0xFFFFu) / 65535.0f;
+    h = h ^ (h >> 16u);
+    return static_cast<float>(h & 0x00FFFFFFu) * (1.0f / 16777216.0f);
 }
 
 inline float valueNoise(float x, float z) {
@@ -28,13 +29,24 @@ inline float valueNoise(float x, float z) {
     int iz = static_cast<int>(std::floor(z));
     float fx = x - ix;
     float fz = z - iz;
-    float ux = fx * fx * (3.0f - 2.0f * fx);
-    float uz = fz * fz * (3.0f - 2.0f * fz);
+    float ux = fx * fx * fx * (fx * (fx * 6.0f - 15.0f) + 10.0f);
+    float uz = fz * fz * fz * (fz * (fz * 6.0f - 15.0f) + 10.0f);
     float a = hash2(ix, iz);
     float b = hash2(ix + 1, iz);
     float c = hash2(ix, iz + 1);
     float d = hash2(ix + 1, iz + 1);
     return a + (b - a) * ux + (c - a) * uz + (a - b - c + d) * ux * uz;
+}
+
+inline int cdlodLevelOffset(int lvl) {
+    return ((1 << (2 * lvl)) - 1) / 3;
+}
+
+inline float distSqToAabb(const glm::vec3& p, const glm::vec3& mn, const glm::vec3& mx) {
+    float dx = std::max({mn.x - p.x, 0.0f, p.x - mx.x});
+    float dy = std::max({mn.y - p.y, 0.0f, p.y - mx.y});
+    float dz = std::max({mn.z - p.z, 0.0f, p.z - mx.z});
+    return dx * dx + dy * dy + dz * dz;
 }
 
 bool aabbInFrustum(const glm::mat4& vp, const glm::vec3& mn, const glm::vec3& mx) {
@@ -60,6 +72,11 @@ bool aabbInFrustum(const glm::mat4& vp, const glm::vec3& mn, const glm::vec3& mx
 } // namespace
 
 void Terrain::destroy(const VulkanContext& ctx) {
+    ctx.destroyBuffer(cdlodVbo_);
+    ctx.destroyBuffer(cdlodEbo_);
+    cdlodIndexCount_ = 0;
+    cdlodMinY_.clear();
+    cdlodMaxY_.clear();
     for (auto& c : chunks_) {
         ctx.destroyBuffer(c.vbo);
         ctx.destroyBuffer(c.ebo);
@@ -114,6 +131,7 @@ bool Terrain::loadFromTerrarium(const VulkanContext& ctx, const std::string& png
             (worldSize_ * worldSize_ / 1e6f), minElev_, maxElev_);
 
     buildChunks(ctx);
+    buildCdlodResources(ctx);
     buildMinimapTexture(ctx);
     buildHeightmapTexture(ctx);
     initLandmarks();
@@ -124,8 +142,9 @@ float Terrain::microDetail(float x, float z, float demH) const {
     float n1 = valueNoise(x * 0.035f, z * 0.035f) - 0.5f;
     float ridge = 1.0f - std::abs(valueNoise(x * 0.016f + 7.3f, z * 0.016f - 3.1f) * 2.0f - 1.0f);
     float n2 = valueNoise(x * 0.14f + 13.7f, z * 0.14f - 5.1f) - 0.5f;
+    float fineRock = valueNoise(x * 0.48f - 4.2f, z * 0.48f + 9.6f) - 0.5f;
     float amp = (demH > 6800.0f) ? 6.5f : 3.0f;
-    return n1 * amp + (ridge * ridge - 0.4f) * (demH > 6200.0f ? 8.0f : 3.5f) + n2 * 0.65f;
+    return n1 * amp + (ridge * ridge - 0.4f) * (demH > 6200.0f ? 8.0f : 3.5f) + n2 * 0.65f + fineRock * 0.24f;
 }
 
 inline float catmullRom(float p0, float p1, float p2, float p3, float t) {
@@ -164,29 +183,7 @@ float Terrain::sampleHeight(float x, float z) const {
 }
 
 float Terrain::sampleMeshHeight(float x, float z) const {
-    if (!std::isfinite(x) || !std::isfinite(z)) return 5364.0f;
-    if (meshGridHeights_.empty() || meshGridDim_ < 2) {
-        return sampleHeight(x, z);
-    }
-    float gx = (x - meshStartX_) / meshStepMeters_;
-    float gz = (z - meshStartZ_) / meshStepMeters_;
-    int maxCell = meshGridDim_ - 2;
-    int ix = std::clamp(static_cast<int>(std::floor(gx)), 0, maxCell);
-    int iz = std::clamp(static_cast<int>(std::floor(gz)), 0, maxCell);
-    float fx = std::clamp(gx - static_cast<float>(ix), 0.0f, 1.0f);
-    float fz = std::clamp(gz - static_cast<float>(iz), 0.0f, 1.0f);
-
-    const size_t stride = static_cast<size_t>(meshGridDim_);
-    float hTL = meshGridHeights_[static_cast<size_t>(iz) * stride + static_cast<size_t>(ix)];
-    float hTR = meshGridHeights_[static_cast<size_t>(iz) * stride + static_cast<size_t>(ix + 1)];
-    float hBL = meshGridHeights_[static_cast<size_t>(iz + 1) * stride + static_cast<size_t>(ix)];
-    float hBR = meshGridHeights_[static_cast<size_t>(iz + 1) * stride + static_cast<size_t>(ix + 1)];
-
-    // Matches exact triangle split in buildChunks: (tl, bl, tr) and (tr, bl, br)
-    if (fx + fz <= 1.0f) {
-        return hTL + fx * (hTR - hTL) + fz * (hBL - hTL);
-    }
-    return hBR + (1.0f - fx) * (hBL - hBR) + (1.0f - fz) * (hTR - hBR);
+    return sampleHeight(x, z);
 }
 
 glm::vec3 Terrain::sampleNormal(float x, float z) const {
@@ -376,6 +373,150 @@ void Terrain::draw(VkCommandBuffer cmd, const glm::mat4& viewProj) const {
         vkCmdBindIndexBuffer(cmd, c.ebo.handle, 0, VK_INDEX_TYPE_UINT32);
         vkCmdDrawIndexed(cmd, c.indexCount, 1, 0, 0, 0);
     }
+}
+
+void Terrain::buildCdlodResources(const VulkanContext& ctx) {
+    struct Vertex {
+        glm::vec3 pos;
+        glm::vec3 normal;
+    };
+
+    std::vector<Vertex> verts((kCdlodGridDim + 1) * (kCdlodGridDim + 1));
+    for (int gz = 0; gz <= kCdlodGridDim; ++gz) {
+        for (int gx = 0; gx <= kCdlodGridDim; ++gx) {
+            float u = static_cast<float>(gx) / static_cast<float>(kCdlodGridDim);
+            float v = static_cast<float>(gz) / static_cast<float>(kCdlodGridDim);
+            verts[static_cast<size_t>(gz) * (kCdlodGridDim + 1) + static_cast<size_t>(gx)] = {
+                glm::vec3(u, v, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f)
+            };
+        }
+    }
+
+    std::vector<uint32_t> indices;
+    indices.reserve(static_cast<size_t>(kCdlodGridDim) * kCdlodGridDim * 6);
+    for (int gz = 0; gz < kCdlodGridDim; ++gz) {
+        for (int gx = 0; gx < kCdlodGridDim; ++gx) {
+            uint32_t tl = static_cast<uint32_t>(gz * (kCdlodGridDim + 1) + gx);
+            uint32_t tr = tl + 1;
+            uint32_t bl = static_cast<uint32_t>((gz + 1) * (kCdlodGridDim + 1) + gx);
+            uint32_t br = bl + 1;
+            indices.push_back(tl); indices.push_back(bl); indices.push_back(tr);
+            indices.push_back(tr); indices.push_back(bl); indices.push_back(br);
+        }
+    }
+    cdlodIndexCount_ = static_cast<uint32_t>(indices.size());
+    ctx.uploadDeviceBuffer(verts.data(), verts.size() * sizeof(Vertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, cdlodVbo_);
+    ctx.uploadDeviceBuffer(indices.data(), indices.size() * sizeof(uint32_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT, cdlodEbo_);
+
+    // Build bottom-up min/max Y quadtree for frustum culling (levels 0..kCdlodBoundsMaxLevel)
+    int totalNodes = cdlodLevelOffset(kCdlodBoundsMaxLevel + 1);
+    cdlodMinY_.assign(static_cast<size_t>(totalNodes), minElev_);
+    cdlodMaxY_.assign(static_cast<size_t>(totalNodes), maxElev_);
+
+    int leafDim = 1 << kCdlodBoundsMaxLevel;
+    int leafOff = cdlodLevelOffset(kCdlodBoundsMaxLevel);
+    float rootX = -originPx_ * metersPerPixel_;
+    float rootZ = -originPy_ * metersPerPixel_;
+    float cellSize = worldSize_ / static_cast<float>(leafDim);
+
+    for (int iz = 0; iz < leafDim; ++iz) {
+        for (int ix = 0; ix < leafDim; ++ix) {
+            float mnY = 1e9f, mxY = -1e9f;
+            float x0 = rootX + static_cast<float>(ix) * cellSize;
+            float z0 = rootZ + static_cast<float>(iz) * cellSize;
+            for (int sz = 0; sz <= 2; ++sz) {
+                for (int sx = 0; sx <= 2; ++sx) {
+                    float h = sampleDemHeight(x0 + static_cast<float>(sx) * (cellSize * 0.5f),
+                                              z0 + static_cast<float>(sz) * (cellSize * 0.5f));
+                    mnY = std::min(mnY, h);
+                    mxY = std::max(mxY, h);
+                }
+            }
+            size_t idx = static_cast<size_t>(leafOff + iz * leafDim + ix);
+            cdlodMinY_[idx] = mnY - 24.0f;
+            cdlodMaxY_[idx] = mxY + 24.0f;
+        }
+    }
+    for (int lvl = kCdlodBoundsMaxLevel - 1; lvl >= 0; --lvl) {
+        int dim = 1 << lvl;
+        int off = cdlodLevelOffset(lvl);
+        int cDim = 1 << (lvl + 1);
+        int cOff = cdlodLevelOffset(lvl + 1);
+        for (int iz = 0; iz < dim; ++iz) {
+            for (int ix = 0; ix < dim; ++ix) {
+                float mnY = 1e9f, mxY = -1e9f;
+                for (int cz = 0; cz < 2; ++cz) {
+                    for (int cx = 0; cx < 2; ++cx) {
+                        size_t cIdx = static_cast<size_t>(cOff + (iz * 2 + cz) * cDim + (ix * 2 + cx));
+                        mnY = std::min(mnY, cdlodMinY_[cIdx]);
+                        mxY = std::max(mxY, cdlodMaxY_[cIdx]);
+                    }
+                }
+                size_t idx = static_cast<size_t>(off + iz * dim + ix);
+                cdlodMinY_[idx] = mnY;
+                cdlodMaxY_[idx] = mxY;
+            }
+        }
+    }
+    RFE_LOG("Terrain", "CDLOD Quadtree ready (levels 0..%d, %dx%d grid, near=%.2fm/vertex)",
+            kCdlodMaxLod, kCdlodGridDim, kCdlodGridDim, nearVertexSpacingM());
+}
+
+void Terrain::selectCdlodNode(VkCommandBuffer cmd, VkPipelineLayout layout, const glm::mat4& viewProj,
+                              const glm::vec3& camPos, int lod, int ix, int iz,
+                              float nodeX, float nodeZ, float nodeSize) const {
+    static constexpr float kLodRanges[12] = {
+        120000.0f, 56320.0f, 28160.0f, 14080.0f, 7040.0f, 3520.0f,
+        1760.0f,   880.0f,   440.0f,   220.0f,   110.0f,  55.0f
+    };
+
+    int bLvl = std::min(lod, kCdlodBoundsMaxLevel);
+    int shift = lod - bLvl;
+    int bIx = ix >> shift;
+    int bIz = iz >> shift;
+    size_t bIdx = static_cast<size_t>(cdlodLevelOffset(bLvl) + bIz * (1 << bLvl) + bIx);
+    glm::vec3 mn(nodeX, cdlodMinY_[bIdx], nodeZ);
+    glm::vec3 mx(nodeX + nodeSize, cdlodMaxY_[bIdx], nodeZ + nodeSize);
+
+    if (!aabbInFrustum(viewProj, mn, mx)) return;
+
+    if (lod < kCdlodMaxLod) {
+        float nextRange = kLodRanges[lod + 1];
+        if (distSqToAabb(camPos, mn, mx) < nextRange * nextRange) {
+            float half = nodeSize * 0.5f;
+            selectCdlodNode(cmd, layout, viewProj, camPos, lod + 1, ix * 2 + 0, iz * 2 + 0, nodeX,        nodeZ,        half);
+            selectCdlodNode(cmd, layout, viewProj, camPos, lod + 1, ix * 2 + 1, iz * 2 + 0, nodeX + half, nodeZ,        half);
+            selectCdlodNode(cmd, layout, viewProj, camPos, lod + 1, ix * 2 + 0, iz * 2 + 1, nodeX,        nodeZ + half, half);
+            selectCdlodNode(cmd, layout, viewProj, camPos, lod + 1, ix * 2 + 1, iz * 2 + 1, nodeX + half, nodeZ + half, half);
+            return;
+        }
+    }
+
+    struct TerrainNodePC {
+        glm::vec4 nodeOffsetScale; // xy = world XZ min, z = nodeSize, w = morphStart
+        glm::vec4 nodeLodInfo;     // x = morphEnd, y = gridDim, z = lod, w = 0
+    };
+    float morphEnd = kLodRanges[lod];
+    TerrainNodePC pc{
+        glm::vec4(nodeX, nodeZ, nodeSize, morphEnd * 0.72f),
+        glm::vec4(morphEnd, static_cast<float>(kCdlodGridDim), static_cast<float>(lod), 0.0f)
+    };
+    vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
+    vkCmdDrawIndexed(cmd, cdlodIndexCount_, 1, 0, 0, 0);
+    ++lastDrawnNodes_;
+    lastDrawnTris_ += cdlodIndexCount_ / 3;
+}
+
+void Terrain::drawCDLOD(VkCommandBuffer cmd, VkPipelineLayout layout, const glm::mat4& viewProj, const glm::vec3& camPos) const {
+    if (cdlodVbo_.handle == VK_NULL_HANDLE || cdlodEbo_.handle == VK_NULL_HANDLE) return;
+    lastDrawnNodes_ = 0;
+    lastDrawnTris_ = 0;
+    VkDeviceSize offset = 0;
+    vkCmdBindVertexBuffers(cmd, 0, 1, &cdlodVbo_.handle, &offset);
+    vkCmdBindIndexBuffer(cmd, cdlodEbo_.handle, 0, VK_INDEX_TYPE_UINT32);
+    float rootX = -originPx_ * metersPerPixel_;
+    float rootZ = -originPy_ * metersPerPixel_;
+    selectCdlodNode(cmd, layout, viewProj, camPos, 0, 0, 0, rootX, rootZ, worldSize_);
 }
 
 } // namespace rfe

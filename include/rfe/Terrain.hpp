@@ -33,6 +33,12 @@ public:
     bool loadFromTerrarium(const VulkanContext& ctx, const std::string& pngPath);
     void destroy(const VulkanContext& ctx);
     void draw(VkCommandBuffer cmd, const glm::mat4& viewProj) const;
+    // RFE 0.7.0: CDLOD Dynamic Quadtree Draw (<1m vertex detail near camera, coarse in distance)
+    void drawCDLOD(VkCommandBuffer cmd, VkPipelineLayout layout, const glm::mat4& viewProj, const glm::vec3& camPos) const;
+
+    uint32_t lastDrawnNodes() const { return lastDrawnNodes_; }
+    uint32_t lastDrawnTris() const { return lastDrawnTris_; }
+    float nearVertexSpacingM() const { return worldSize_ / (static_cast<float>(1 << kCdlodMaxLod) * static_cast<float>(kCdlodGridDim)); }
 
     float sampleHeight(float x, float z) const;
     float sampleMeshHeight(float x, float z) const;
@@ -72,11 +78,27 @@ private:
     float meshStartZ_ = 0.0f;
     float meshStepMeters_ = 1.0f;
     std::vector<TerrainChunk> chunks_;
+    // RFE 0.7.0: CDLOD shared unit grid mesh + CPU min/max Y quadtree bounds
+    static constexpr int kCdlodGridDim = 32;
+    static constexpr int kCdlodMaxLod = 11; // 34556m / (2^11 * 32) = 0.527m near-field vertex spacing!
+    static constexpr int kCdlodBoundsMaxLevel = 8;
+    Buffer cdlodVbo_;
+    Buffer cdlodEbo_;
+    uint32_t cdlodIndexCount_ = 0;
+    std::vector<float> cdlodMinY_;
+    std::vector<float> cdlodMaxY_;
+    mutable uint32_t lastDrawnNodes_ = 0;
+    mutable uint32_t lastDrawnTris_ = 0;
+
     Texture2D minimapTex_;
     Texture2D heightmapTex_;
     std::vector<Landmark> landmarks_;
 
     void buildChunks(const VulkanContext& ctx);
+    void buildCdlodResources(const VulkanContext& ctx);
+    void selectCdlodNode(VkCommandBuffer cmd, VkPipelineLayout layout, const glm::mat4& viewProj,
+                         const glm::vec3& camPos, int lod, int ix, int iz,
+                         float nodeX, float nodeZ, float nodeSize) const;
     void buildMinimapTexture(const VulkanContext& ctx);
     void buildHeightmapTexture(const VulkanContext& ctx);
     void initLandmarks();
