@@ -879,4 +879,97 @@ Mesh Mesh::createRockBoulder(const VulkanContext& ctx, float radius, uint32_t se
     return m;
 }
 
+Mesh Mesh::createAluminumLadder(const VulkanContext& ctx, float length, float width) {
+    std::vector<MeshVertex> verts;
+    std::vector<uint32_t> indices;
+
+    float halfL = length * 0.5f;
+    float halfW = width * 0.5f;
+    // Twin brushed-aluminum side rails with subtle realistic load arch + end anchor stakes
+    constexpr int kRailSegs = 8;
+    for (int side = -1; side <= 1; side += 2) {
+        float x = static_cast<float>(side) * halfW;
+        for (int i = 0; i < kRailSegs; ++i) {
+            float t0 = static_cast<float>(i) / kRailSegs;
+            float t1 = static_cast<float>(i + 1) / kRailSegs;
+            float z0 = -halfL + t0 * length;
+            float z1 = -halfL + t1 * length;
+            float y0 = 0.04f + 4.0f * t0 * (1.0f - t0) * 0.07f;
+            float y1 = 0.04f + 4.0f * t1 * (1.0f - t1) * 0.07f;
+            addTubeSegment(verts, indices, {x, y0, z0}, {x, y1, z1}, 0.032f, 6);
+        }
+        // Ice anchor pickets driven into glacier rim at both ends
+        addTubeSegment(verts, indices, {x, -0.35f, -halfL + 0.12f}, {x, 0.22f, -halfL + 0.12f}, 0.018f, 5);
+        addTubeSegment(verts, indices, {x, -0.35f,  halfL - 0.12f}, {x, 0.22f,  halfL - 0.12f}, 0.018f, 5);
+    }
+
+    // Aluminum rungs every ~0.30m + safety rope handrails on both sides
+    int numRungs = std::max(6, static_cast<int>(length / 0.30f));
+    for (int r = 0; r <= numRungs; ++r) {
+        float t = static_cast<float>(r) / static_cast<float>(numRungs);
+        float z = -halfL + 0.14f + t * (length - 0.28f);
+        float u = (z + halfL) / length;
+        float y = 0.04f + 4.0f * u * (1.0f - u) * 0.07f;
+        addTubeSegment(verts, indices, {-halfW, y, z}, {halfW, y, z}, 0.020f, 6);
+    }
+    // Fixed guide-rope posts & safety line along right rail
+    addTubeSegment(verts, indices, {halfW + 0.05f, 0.0f, -halfL + 0.15f}, {halfW + 0.05f, 0.95f, -halfL + 0.15f}, 0.016f, 5);
+    addTubeSegment(verts, indices, {halfW + 0.05f, 0.0f,  halfL - 0.15f}, {halfW + 0.05f, 0.95f,  halfL - 0.15f}, 0.016f, 5);
+    addTubeSegment(verts, indices, {halfW + 0.05f, 0.92f, -halfL + 0.15f}, {halfW + 0.05f, 0.92f,  halfL - 0.15f}, 0.012f, 5);
+
+    Mesh m;
+    m.upload(ctx, verts, indices);
+    return m;
+}
+
+Mesh Mesh::createSnowBridge(const VulkanContext& ctx, float length, float width) {
+    std::vector<MeshVertex> verts;
+    std::vector<uint32_t> indices;
+
+    constexpr int kSegZ = 10;
+    constexpr int kSegX = 4;
+    float halfL = length * 0.5f;
+    float halfW = width * 0.5f;
+
+    auto topY = [&](float u, float v) -> float {
+        float arch = 4.0f * v * (1.0f - v) * 0.22f;
+        float crown = (1.0f - std::pow(std::abs(u * 2.0f - 1.0f), 2.0f)) * 0.10f;
+        float ripple = std::sin(v * 14.0f + u * 6.0f) * 0.025f;
+        return arch + crown + ripple;
+    };
+    auto botY = [&](float u, float v) -> float {
+        float arch = 4.0f * v * (1.0f - v) * 0.52f;
+        float thick = 0.55f - 4.0f * v * (1.0f - v) * 0.25f;
+        return arch - thick - (1.0f - std::abs(u * 2.0f - 1.0f)) * 0.12f;
+    };
+
+    for (int iz = 0; iz < kSegZ; ++iz) {
+        float v0 = static_cast<float>(iz) / kSegZ;
+        float v1 = static_cast<float>(iz + 1) / kSegZ;
+        float z0 = -halfL + v0 * length;
+        float z1 = -halfL + v1 * length;
+        for (int ix = 0; ix < kSegX; ++ix) {
+            float u0 = static_cast<float>(ix) / kSegX;
+            float u1 = static_cast<float>(ix + 1) / kSegX;
+            float x0 = -halfW + u0 * width;
+            float x1 = -halfW + u1 * width;
+
+            glm::vec3 t00(x0, topY(u0, v0), z0), t10(x1, topY(u1, v0), z0);
+            glm::vec3 t01(x0, topY(u0, v1), z1), t11(x1, topY(u1, v1), z1);
+            glm::vec3 b00(x0, botY(u0, v0), z0), b10(x1, botY(u1, v0), z0);
+            glm::vec3 b01(x0, botY(u0, v1), z1), b11(x1, botY(u1, v1), z1);
+
+            addQuad(verts, indices, t00, t01, t11, t10, {u0, v0}, {u0, v1}, {u1, v1}, {u1, v0}, false);
+            addQuad(verts, indices, b00, b10, b11, b01, {u0, v0}, {u1, v0}, {u1, v1}, {u0, v1}, false);
+            if (ix == 0) addQuad(verts, indices, b00, b01, t01, t00, {0, v0}, {0, v1}, {1, v1}, {1, v0}, false);
+            if (ix == kSegX - 1) addQuad(verts, indices, b10, t10, t11, b11, {0, v0}, {1, v0}, {1, v1}, {0, v1}, false);
+        }
+    }
+
+    computeFlatNormals(verts, indices);
+    Mesh m;
+    m.upload(ctx, verts, indices);
+    return m;
+}
+
 } // namespace rfe

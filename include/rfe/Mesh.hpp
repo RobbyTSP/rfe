@@ -44,6 +44,9 @@ public:
     static Mesh createSmokePuff(const VulkanContext& ctx);
     static Mesh createFlagPole(const VulkanContext& ctx, float height = 2.6f);
     static Mesh createRockBoulder(const VulkanContext& ctx, float radius = 1.2f, uint32_t seed = 42);
+    // RFE 0.7.1: Khumbu Icefall aluminum crevasse ladder & natural snow bridge
+    static Mesh createAluminumLadder(const VulkanContext& ctx, float length = 5.4f, float width = 0.56f);
+    static Mesh createSnowBridge(const VulkanContext& ctx, float length = 3.6f, float width = 1.65f);
 
 private:
     Buffer vbo_;

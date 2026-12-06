@@ -89,6 +89,7 @@ void Terrain::destroy(const VulkanContext& ctx) {
 bool Terrain::loadFromTerrarium(const VulkanContext& ctx, const std::string& pngPath) {
     destroy(ctx);
     landmarks_.clear();
+    crevasses_.clear();
     int channels = 0;
     unsigned char* data = stbi_load(pngPath.c_str(), &width_, &height_, &channels, 3);
     if (!data || width_ < 4 || height_ < 4) {
@@ -130,11 +131,12 @@ bool Terrain::loadFromTerrarium(const VulkanContext& ctx, const std::string& png
             width_, height_, worldSize_ / 1000.0f, worldSize_ / 1000.0f,
             (worldSize_ * worldSize_ / 1e6f), minElev_, maxElev_);
 
+    initLandmarks();
+    initKhumbuCrevasses();
     buildChunks(ctx);
     buildCdlodResources(ctx);
     buildMinimapTexture(ctx);
     buildHeightmapTexture(ctx);
-    initLandmarks();
     return true;
 }
 
@@ -177,9 +179,33 @@ float Terrain::sampleDemHeight(float x, float z) const {
     return catmullRom(rows[0], rows[1], rows[2], rows[3], fy);
 }
 
+inline float smoothstepCpu(float e0, float e1, float x) {
+    float t = std::clamp((x - e0) / (e1 - e0), 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+
+float Terrain::evalCrevasseCarve(float x, float z) const {
+    float maxCarve = 0.0f;
+    for (const auto& c : crevasses_) {
+        float dx = x - c.centerXZ.x;
+        float dz = z - c.centerXZ.y;
+        float rLim = c.halfLen + c.halfWidth + 2.0f;
+        if (std::abs(dx) > rLim || std::abs(dz) > rLim) continue;
+        float along = dx * c.dirXZ.x + dz * c.dirXZ.y;
+        float across = dx * (-c.dirXZ.y) + dz * c.dirXZ.x;
+        float u = std::abs(along) / c.halfLen;
+        float v = std::abs(across) / c.halfWidth;
+        if (u >= 1.0f || v >= 1.0f) continue;
+        float lenMask = smoothstepCpu(1.0f, 0.72f, u);
+        float widMask = smoothstepCpu(1.0f, 0.26f, v);
+        maxCarve = std::max(maxCarve, c.depth * lenMask * widMask * widMask);
+    }
+    return maxCarve;
+}
+
 float Terrain::sampleHeight(float x, float z) const {
     float demH = sampleDemHeight(x, z);
-    return demH + microDetail(x, z, demH);
+    return demH + microDetail(x, z, demH) - evalCrevasseCarve(x, z);
 }
 
 float Terrain::sampleMeshHeight(float x, float z) const {
@@ -365,6 +391,54 @@ void Terrain::initLandmarks() {
     }
 }
 
+void Terrain::initKhumbuCrevasses() {
+    // Place 20 real 3D glacier crevasses along the Khumbu Icefall corridor (Base Camp -> Camp I)
+    if (landmarks_.size() < 6) return;
+    glm::vec2 campI(landmarks_[4].x, landmarks_[4].z);
+    glm::vec2 baseC(landmarks_[5].x, landmarks_[5].z);
+    glm::vec2 route = campI - baseC;
+    float routeLen = glm::length(route);
+    if (routeLen < 100.0f) return;
+    glm::vec2 fwd = route / routeLen;
+    glm::vec2 perp(-fwd.y, fwd.x);
+
+    uint32_t rng = 0x4B48554Du;
+    auto nextF = [&]() -> float {
+        rng ^= rng << 13;
+        rng ^= rng >> 17;
+        rng ^= rng << 5;
+        return static_cast<float>(rng & 0xFFFFu) / 65535.0f;
+    };
+
+    // 20 crevasses from t=0.14 (just above Base Camp) to t=0.88 (below Camp I)
+    for (int i = 0; i < 20; ++i) {
+        float t = 0.14f + (static_cast<float>(i) / 19.0f) * 0.74f;
+        float latOff = (nextF() - 0.5f) * 75.0f;
+        // First 2 crevasses sit right near the lower icefall entry so players can test ladders/bridges quickly!
+        if (i == 0) { t = 0.085f; latOff = 4.0f; }
+        if (i == 1) { t = 0.115f; latOff = -6.0f; }
+        glm::vec2 pos = baseC + route * t + perp * latOff;
+        float angJitter = (nextF() - 0.5f) * 0.48f;
+        float ca = std::cos(angJitter), sa = std::sin(angJitter);
+        glm::vec2 dir = glm::normalize(glm::vec2(perp.x * ca - perp.y * sa, perp.x * sa + perp.y * ca));
+
+        Crevasse c{};
+        c.centerXZ = pos;
+        c.dirXZ = dir;
+        c.halfLen = 13.0f + nextF() * 11.0f;
+        // Alternate wide ladder-spanned chasms & narrower snow-bridged crevasses
+        bool useLadder = (i % 2 == 0);
+        c.halfWidth = useLadder ? (1.95f + nextF() * 0.45f) : (1.40f + nextF() * 0.35f);
+        c.depth = useLadder ? (15.5f + nextF() * 5.0f) : (12.0f + nextF() * 4.5f);
+        c.hasLadder = useLadder;
+        c.hasSnowBridge = !useLadder;
+        c.brittleBridge = (!useLadder && (i % 4 == 3 || i == 1));
+        c.bridgeOffset = (nextF() - 0.5f) * 4.0f;
+        crevasses_.push_back(c);
+    }
+    RFE_LOG("Terrain", "Generated %zu Khumbu Icefall 3D crevasses (ladders + solid/brittle snow bridges)", crevasses_.size());
+}
+
 void Terrain::draw(VkCommandBuffer cmd, const glm::mat4& viewProj) const {
     VkDeviceSize offset = 0;
     for (const auto& c : chunks_) {
@@ -433,7 +507,7 @@ void Terrain::buildCdlodResources(const VulkanContext& ctx) {
                 }
             }
             size_t idx = static_cast<size_t>(leafOff + iz * leafDim + ix);
-            cdlodMinY_[idx] = mnY - 24.0f;
+            cdlodMinY_[idx] = mnY - 42.0f;
             cdlodMaxY_[idx] = mxY + 24.0f;
         }
     }

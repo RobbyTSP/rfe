@@ -25,6 +25,19 @@ struct TerrainChunk {
     glm::vec3 maxBound{0.0f};
 };
 
+// RFE 0.7.1: Real 3D Khumbu Icefall Glacier Crevasse with Aluminum Ladder or Snow Bridge
+struct Crevasse {
+    glm::vec2 centerXZ{0.0f};
+    glm::vec2 dirXZ{1.0f, 0.0f};
+    float halfLen = 16.0f;
+    float halfWidth = 1.85f;
+    float depth = 16.0f;
+    bool hasLadder = false;
+    bool hasSnowBridge = false;
+    bool brittleBridge = false;
+    float bridgeOffset = 0.0f;
+};
+
 class Terrain {
 public:
     Terrain() = default;
@@ -51,6 +64,8 @@ public:
     glm::vec2 worldToNormalizedUV(float x, float z) const;
 
     const std::vector<Landmark>& landmarks() const { return landmarks_; }
+    const std::vector<Crevasse>& crevasses() const { return crevasses_; }
+    float evalCrevasseCarve(float x, float z) const;
     const Texture2D& minimapTexture() const { return minimapTex_; }
     const Texture2D& heightmapTexture() const { return heightmapTex_; }
     float worldHalfSize() const { return worldSize_ * 0.5f; }
@@ -93,6 +108,7 @@ private:
     Texture2D minimapTex_;
     Texture2D heightmapTex_;
     std::vector<Landmark> landmarks_;
+    std::vector<Crevasse> crevasses_;
 
     void buildChunks(const VulkanContext& ctx);
     void buildCdlodResources(const VulkanContext& ctx);
@@ -102,6 +118,7 @@ private:
     void buildMinimapTexture(const VulkanContext& ctx);
     void buildHeightmapTexture(const VulkanContext& ctx);
     void initLandmarks();
+    void initKhumbuCrevasses();
     float microDetail(float x, float z, float demH) const;
 };
 
