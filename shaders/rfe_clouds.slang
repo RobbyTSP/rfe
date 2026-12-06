@@ -73,12 +73,16 @@ public float rfeSampleCloudDensity(float3 p, float time, float weatherMode, bool
     float density = 0.0;
     float3 wind = float3(time * 16.0, 0.0, time * 6.0);
 
+    // RFE 0.6.2: Travelling mesoscale weather front band visibly rolling across the Everest massif
+    float frontWave = sin((p.x * 0.88 + p.z * 0.47) * 0.00018 - time * 0.0045);
+    float frontBand = 0.68 + 0.58 * clamp(0.5 + 0.5 * frontWave, 0.0, 1.0);
+
     // 1. STRATUS (4,600m - 5,700m): Layered 3D valley cloud sea
     if (p.y > 4500.0 && p.y < 5800.0 && weatherMode != 3.0) {
         float hNorm = clamp((p.y - 4600.0) / 1100.0, 0.0, 1.0);
         float profile = smoothstep(0.0, 0.25, hNorm) * (1.0 - smoothstep(0.65, 1.0, hNorm));
         float stratusN = cloudFbm3D((p + wind * 0.4) * float3(0.00024, 0.0012, 0.00024));
-        float dStratus = max(0.0, stratusN - 0.37) * profile * (weatherMode == 1.0 ? 1.8 : 1.05);
+        float dStratus = max(0.0, stratusN - 0.37) * profile * (weatherMode == 1.0 ? 1.8 : 1.05) * frontBand;
         if (dStratus > 0.001) {
             density += dStratus;
             outHeightNorm = hNorm;
@@ -92,7 +96,7 @@ public float rfeSampleCloudDensity(float3 p, float time, float weatherMode, bool
         float profile = smoothstep(0.0, 0.14, hNorm) * (1.0 - smoothstep(0.55, 1.0, hNorm));
 
         float3 q = (p + wind) * 0.00024;
-        float coverage = cloudNoise3D(q * 0.75);
+        float coverage = clamp(cloudNoise3D(q * 0.75) * frontBand, 0.0, 1.0);
         float perlin = cloudFbm3D(q * 1.4);
         float worley = fastShadow ? perlin : cloudWorley3D(q * 2.2);
         // Perlin-Worley blend + fine detail erosion

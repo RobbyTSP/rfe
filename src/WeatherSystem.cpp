@@ -23,8 +23,8 @@ void WeatherSystem::triggerLightning() {
     strikeDir_ = glm::normalize(glm::vec3(std::cos(az) * 0.92f, 0.26f, std::sin(az) * 0.92f));
 }
 
-WeatherState WeatherSystem::update(float dt, float totalTime, float altitudeM) {
-    float tRain = 0.0f, tSnow = 0.0f, tWind = 6.0f, tFog = 0.0f, tOvercast = 0.0f;
+WeatherState WeatherSystem::update(float dt, float totalTime, float altitudeM, const glm::vec3& worldPos) {
+    float basePrecip = 0.0f, tWind = 6.0f, tFog = 0.0f, tOvercast = 0.0f;
     float cloudMode = 0.0f;
     const char* wName = "CLEAR";
 
@@ -32,23 +32,68 @@ WeatherState WeatherSystem::update(float dt, float totalTime, float altitudeM) {
         case WeatherType::Clear:
             wName = "CLEAR"; tWind = 6.0f; cloudMode = 0.0f; break;
         case WeatherType::Rain:
-            wName = "RAIN"; tRain = 1.0f; tWind = 14.0f; tFog = 0.28f; tOvercast = 0.72f; cloudMode = 1.0f; break;
+            wName = "RAIN"; basePrecip = 1.0f; tWind = 14.0f; tFog = 0.28f; tOvercast = 0.72f; cloudMode = 1.0f; break;
         case WeatherType::Sleet:
-            wName = "RAIN+SNOW"; tRain = 0.65f; tSnow = 0.75f; tWind = 18.0f; tFog = 0.42f; tOvercast = 0.80f; cloudMode = 1.0f; break;
+            wName = "SLEET"; basePrecip = 1.10f; tWind = 18.0f; tFog = 0.42f; tOvercast = 0.80f; cloudMode = 1.0f; break;
         case WeatherType::Snowfall:
-            wName = "SNOWFALL"; tSnow = 0.85f; tWind = 10.0f; tFog = 0.35f; tOvercast = 0.65f; cloudMode = 1.0f; break;
+            wName = "SNOWFALL"; basePrecip = 0.90f; tWind = 10.0f; tFog = 0.35f; tOvercast = 0.65f; cloudMode = 1.0f; break;
         case WeatherType::Snowstorm:
-            wName = "SNOWSTORM"; tSnow = 1.25f; tWind = 28.0f; tFog = 0.65f; tOvercast = 0.88f; cloudMode = 2.0f; break;
+            wName = "SNOWSTORM"; basePrecip = 1.30f; tWind = 28.0f; tFog = 0.65f; tOvercast = 0.88f; cloudMode = 2.0f; break;
         case WeatherType::Blizzard:
-            wName = "BLIZZARD"; tSnow = 1.75f; tWind = 48.0f; tFog = 0.92f; tOvercast = 0.96f; cloudMode = 2.0f; break;
+            wName = "BLIZZARD"; basePrecip = 1.75f; tWind = 48.0f; tFog = 0.92f; tOvercast = 0.96f; cloudMode = 2.0f; break;
         case WeatherType::Thunderstorm:
-            wName = "THUNDERSTORM"; tRain = 1.35f; tSnow = (altitudeM > 6200.0f ? 0.45f : 0.0f);
-            tWind = 32.0f; tFog = 0.55f; tOvercast = 0.94f; cloudMode = 2.0f; break;
+            wName = "THUNDERSTORM"; basePrecip = 1.45f; tWind = 32.0f; tFog = 0.55f; tOvercast = 0.94f; cloudMode = 2.0f; break;
         default: break;
     }
 
-    // Realistic meteorological transition (~12-18s gradual buildup instead of instant snap)
-    float blend = 1.0f - std::exp(-0.22f * dt);
+    // RFE 0.6.2: Travelling Himalayan mesoscale weather front sweeping along the jetstream across the massif
+    float frontWave = std::sin((worldPos.x * 0.88f + worldPos.z * 0.47f) * 0.00018f - totalTime * 0.0045f);
+    float frontIntensity = std::clamp(0.5f + 0.5f * frontWave, 0.0f, 1.0f);
+    float frontMod = (targetType_ == WeatherType::Clear)
+        ? 1.0f
+        : (0.72f + 0.48f * frontIntensity); // Front passage surges wind, clouds & precip naturally!
+
+    // RFE 0.6.2: True altitude-stratified Himalayan precipitation bands:
+    //   <5000m : Valley Rain
+    //   5000-5450m : Sleet (Schneeregen)
+    //   5450-6500m : Dry Powder Snow
+    //   >6500m : High-Altitude Jetstream Ice Storm
+    float altRainFrac = 0.0f;
+    float altSnowFrac = 0.0f;
+    float sleetMix = 0.0f;
+    float iceStorm = std::clamp((altitudeM - 6500.0f) / 1400.0f, 0.0f, 1.0f);
+    const char* zoneName = "CLEAR";
+
+    if (basePrecip > 0.01f) {
+        if (targetType_ == WeatherType::Rain && altitudeM < 5400.0f) {
+            // Explicit Rain preset stays mostly rain up to Base Camp, transitioning above 5100m
+            altSnowFrac = std::clamp((altitudeM - 5050.0f) / 550.0f, 0.0f, 1.0f);
+            altRainFrac = 1.0f - altSnowFrac;
+        } else if (targetType_ == WeatherType::Sleet) {
+            altRainFrac = std::clamp(1.0f - (altitudeM - 4900.0f) / 700.0f, 0.15f, 0.85f);
+            altSnowFrac = std::clamp((altitudeM - 4800.0f) / 600.0f, 0.25f, 1.0f);
+        } else {
+            // Physical Himalayan freezing level (~5000m -> 5450m)
+            altSnowFrac = std::clamp((altitudeM - 4950.0f) / 500.0f, 0.0f, 1.0f);
+            altRainFrac = 1.0f - altSnowFrac;
+        }
+        sleetMix = std::clamp(4.0f * altRainFrac * altSnowFrac, 0.0f, 1.0f);
+        if (altitudeM < 5000.0f && altRainFrac > 0.7f) zoneName = "VALLEY RAIN";
+        else if (sleetMix > 0.35f) zoneName = "SLEET";
+        else if (altitudeM > 6500.0f) zoneName = "ICE STORM";
+        else zoneName = "POWDER SNOW";
+    } else if (altitudeM > 6500.0f) {
+        zoneName = "JETSTREAM";
+    }
+
+    float tRain = basePrecip * altRainFrac * frontMod;
+    float tSnow = basePrecip * altSnowFrac * frontMod * (1.0f + iceStorm * 0.28f);
+    tWind = tWind * frontMod * (1.0f + iceStorm * 0.38f);
+    tFog  = std::clamp(tFog * frontMod + iceStorm * (basePrecip > 0.1f ? 0.18f : 0.0f), 0.0f, 0.98f);
+    tOvercast = std::clamp(tOvercast * (0.85f + 0.18f * frontIntensity), 0.0f, 0.98f);
+
+    // Realistic meteorological transition (~10-15s gradual buildup instead of instant snap)
+    float blend = 1.0f - std::exp(-0.24f * dt);
     rain_     += (tRain - rain_) * blend;
     snow_     += (tSnow - snow_) * blend;
     wind_     += (tWind - wind_) * blend;
@@ -92,6 +137,10 @@ WeatherState WeatherSystem::update(float dt, float totalTime, float altitudeM) {
     st.lightningSeed = strikeSeed_;
     st.lightningDir = strikeDir_;
     st.thunderTriggered = thunder;
+    st.frontIntensity = frontIntensity;
+    st.sleetMix = sleetMix;
+    st.iceStormFactor = iceStorm;
+    st.precipZoneName = zoneName;
     return st;
 }
 
