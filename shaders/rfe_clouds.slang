@@ -269,3 +269,116 @@ public float4 rfeRaymarchClouds(
 
     return float4(accumLight, 1.0 - transmittance);
 }
+
+// RFE 0.6.5: High-Detail 32-Step Volumetric Clouds v2 (designed for 4-frame Half-Res Temporal Reprojection)
+public float4 rfeRaymarchCloudsV2(
+    float3 camPos,
+    float3 rayDir,
+    float maxDist,
+    float3 sunDir,
+    float3 sunColor,
+    float3 skyZenith,
+    float3 skyHorizon,
+    float time,
+    float weatherMode,
+    float2 ditherSeed
+) {
+    float3 accumLight = float3(0.0);
+    float transmittance = 1.0;
+    if (weatherMode > 50.0) return float4(0.0, 0.0, 0.0, 0.0);
+
+    const float minAlt = 4500.0;
+    const float maxAlt = 13000.0;
+
+    float tStart = 0.0;
+    float tEnd = min(maxDist, 45000.0);
+
+    if (abs(rayDir.y) > 0.001) {
+        float tA = (minAlt - camPos.y) / rayDir.y;
+        float tB = (maxAlt - camPos.y) / rayDir.y;
+        tStart = max(tStart, min(tA, tB));
+        tEnd = min(tEnd, max(tA, tB));
+    } else if (camPos.y < minAlt || camPos.y > maxAlt) {
+        tEnd = -1.0;
+    }
+
+    if (tEnd > tStart + 40.0) {
+        const int kSteps = 32;
+        float phase = rfeCloudPhase(dot(rayDir, sunDir));
+        float span = min(tEnd - tStart, 28000.0);
+        float ds = span / float(kSteps);
+        float dither = frac(52.9829189 * frac(dot(ditherSeed, float2(0.06711056, 0.00583715))));
+
+        [loop]
+        for (int i = 0; i < kSteps; ++i) {
+            if (transmittance < 0.02) break;
+
+            float t = tStart + (float(i) + dither) * ds;
+            if (t > tEnd) break;
+            float3 p = camPos + rayDir * t;
+            if (p.y < minAlt || p.y > maxAlt) continue;
+
+            float stormGlow = 0.0;
+            float hNorm = 0.5;
+            float dens = rfeSampleCloudDensity(p, time, weatherMode, false, stormGlow, hNorm);
+            if (dens > 0.0015) {
+                // 4-step exponential sun self-shadowing (crisper silver lining & deeper cloud undersides!)
+                float sunDens = 0.0;
+                float g1 = 0.0, h1 = 0.0;
+                sunDens += rfeSampleCloudDensity(p + sunDir * 110.0,  time, weatherMode, true, g1, h1) * 110.0;
+                sunDens += rfeSampleCloudDensity(p + sunDir * 340.0,  time, weatherMode, true, g1, h1) * 230.0;
+                sunDens += rfeSampleCloudDensity(p + sunDir * 820.0,  time, weatherMode, true, g1, h1) * 480.0;
+                sunDens += rfeSampleCloudDensity(p + sunDir * 1750.0, time, weatherMode, true, g1, h1) * 930.0;
+
+                float beer = exp(-sunDens * 0.0021);
+                float multiScatter = exp(-sunDens * 0.00055) * 0.35;
+                float powder = 1.0 - exp(-dens * ds * 0.014);
+                float sunEnergy = lerp(beer, beer * powder * 2.25, 0.62) + multiScatter;
+
+                float3 ambBottom = skyHorizon * 0.32 + float3(0.09, 0.13, 0.21);
+                float3 ambTop    = skyZenith * 0.88 + float3(0.46, 0.52, 0.62);
+                float3 ambient   = lerp(ambBottom, ambTop, smoothstep(0.05, 0.85, hNorm));
+                float3 lightning = float3(0.65, 0.80, 1.55) * max(0.0, stormGlow) * 4.2;
+
+                float3 sampleCol = sunColor * sunEnergy * (0.45 + 2.25 * phase) + ambient * 0.72 + lightning;
+                float stepExt = exp(-dens * ds * 0.0018);
+
+                float distFade = exp(-t * 0.000018);
+                sampleCol = lerp(skyHorizon, sampleCol, distFade);
+
+                accumLight += transmittance * sampleCol * (1.0 - stepExt);
+                transmittance *= stepExt;
+            }
+        }
+    }
+
+    float4 cirrus = rfeEvalCirrusRGBA(camPos, rayDir, maxDist, sunDir, sunColor, skyZenith, time);
+    if (cirrus.a > 0.001) {
+        accumLight += transmittance * cirrus.rgb * cirrus.a;
+        transmittance *= (1.0 - cirrus.a);
+    }
+
+    return float4(accumLight, clamp(1.0 - transmittance, 0.0, 1.0));
+}
+
+// RFE 0.6.5: True Drifting 3D Cloud Shadows Projected onto the 1:1 Mt. Everest Massif
+public float rfeSampleCloudShadow(float3 worldPos, float3 sunDir, float time, float weatherMode) {
+    if (weatherMode > 50.0 || sunDir.y < 0.03) return 1.0;
+    float invSy = 1.0 / max(sunDir.y, 0.08);
+    float optDepth = 0.0;
+    float g = 0.0, h = 0.0;
+
+    // 1. Primary Cumulus deck (~6,650m)
+    if (worldPos.y < 6650.0) {
+        float t1 = min((6650.0 - worldPos.y) * invSy, 18000.0);
+        float3 p1 = worldPos + sunDir * t1;
+        optDepth += rfeSampleCloudDensity(p1, time, weatherMode, true, g, h) * 0.95;
+    }
+    // 2. Lower Stratus valley cloud deck (~5,250m)
+    if (worldPos.y < 5250.0) {
+        float t2 = min((5250.0 - worldPos.y) * invSy, 12000.0);
+        float3 p2 = worldPos + sunDir * t2;
+        optDepth += rfeSampleCloudDensity(p2, time, weatherMode, true, g, h) * 0.75;
+    }
+    return clamp(exp(-optDepth * 1.55), 0.24, 1.0);
+}

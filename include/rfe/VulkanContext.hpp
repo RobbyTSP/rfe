@@ -37,6 +37,10 @@ public:
 
     void handleResize();
     bool beginFrame(uint32_t& outImageIndex, VkCommandBuffer& outCmd);
+    // RFE 0.6.5: Frame acquire without starting scene pass so Half-Res Temporal Clouds v2 can run before HDR scene
+    bool beginFrameCommands(uint32_t& outImageIndex, VkCommandBuffer& outCmd);
+    void beginCloudPass(VkCommandBuffer cmd, int pingPongIdx);
+    void beginScenePass(VkCommandBuffer cmd);
     // RFE 0.6.0: Offscreen RGBA16F HDR -> Half-Res Bloom Ping-Pong -> Swapchain Present + HUD
     void beginBloomPass(VkCommandBuffer cmd, int pingPongIdx);
     void beginPresentPass(VkCommandBuffer cmd, uint32_t imageIndex);
@@ -68,6 +72,7 @@ public:
     VkRenderPass bloomRenderPass() const { return bloomRenderPass_; }
     VkImageView hdrImageView() const { return hdrView_; }
     VkImageView bloomImageView(int idx) const { return bloomViews_[idx & 1]; }
+    VkImageView cloudImageView(int idx) const { return cloudViews_[idx & 1]; }
     VkSampler hdrSampler() const { return hdrSampler_; }
     VkExtent2D swapchainExtent() const { return swapExtent_; }
     VkExtent2D bloomExtent() const { return bloomExtent_; }
@@ -117,6 +122,12 @@ private:
     VkDeviceMemory bloomMemories_[2]{VK_NULL_HANDLE, VK_NULL_HANDLE};
     VkImageView bloomViews_[2]{VK_NULL_HANDLE, VK_NULL_HANDLE};
     VkFramebuffer bloomFramebuffers_[2]{VK_NULL_HANDLE, VK_NULL_HANDLE};
+
+    // RFE 0.6.5: Dual Half-Res RGBA16F Temporal Reprojection Cloud History Targets
+    VkImage cloudImages_[2]{VK_NULL_HANDLE, VK_NULL_HANDLE};
+    VkDeviceMemory cloudMemories_[2]{VK_NULL_HANDLE, VK_NULL_HANDLE};
+    VkImageView cloudViews_[2]{VK_NULL_HANDLE, VK_NULL_HANDLE};
+    VkFramebuffer cloudFramebuffers_[2]{VK_NULL_HANDLE, VK_NULL_HANDLE};
     uint64_t swapchainGen_ = 1;
 
     std::vector<VkCommandBuffer> commandBuffers_;

@@ -552,6 +552,31 @@ bool VulkanContext::createHdrResources() {
         fbci.height = bloomExtent_.height;
         fbci.layers = 1;
         if (vkCreateFramebuffer(device_, &fbci, nullptr, &bloomFramebuffers_[i]) != VK_SUCCESS) return false;
+
+        // RFE 0.6.5: Half-Res RGBA16F Cloud v2 Temporal Reprojection History Ping-Pong Targets
+        if (!createColorTarget(bloomExtent_.width, bloomExtent_.height, cloudImages_[i], cloudMemories_[i], cloudViews_[i])) return false;
+        fbci.pAttachments = &cloudViews_[i];
+        if (vkCreateFramebuffer(device_, &fbci, nullptr, &cloudFramebuffers_[i]) != VK_SUCCESS) return false;
+    }
+
+    // Initialize both cloud history images into SHADER_READ_ONLY_OPTIMAL so frame 0 history sampling is 100% validation-clean
+    {
+        VkCommandBuffer icmd = beginSingleTimeCommands();
+        VkImageMemoryBarrier barriers[2]{};
+        for (int i = 0; i < 2; ++i) {
+            barriers[i].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+            barriers[i].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            barriers[i].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            barriers[i].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barriers[i].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barriers[i].image = cloudImages_[i];
+            barriers[i].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            barriers[i].srcAccessMask = 0;
+            barriers[i].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        }
+        vkCmdPipelineBarrier(icmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                             0, 0, nullptr, 0, nullptr, 2, barriers);
+        endSingleTimeCommands(icmd);
     }
     return true;
 }
@@ -624,6 +649,15 @@ bool VulkanContext::createDescriptorPool() {
 
 void VulkanContext::cleanupSwapchain() {
     for (int i = 0; i < 2; ++i) {
+        if (cloudFramebuffers_[i]) vkDestroyFramebuffer(device_, cloudFramebuffers_[i], nullptr);
+        if (cloudViews_[i]) vkDestroyImageView(device_, cloudViews_[i], nullptr);
+        if (cloudImages_[i]) vkDestroyImage(device_, cloudImages_[i], nullptr);
+        if (cloudMemories_[i]) vkFreeMemory(device_, cloudMemories_[i], nullptr);
+        cloudFramebuffers_[i] = VK_NULL_HANDLE;
+        cloudViews_[i] = VK_NULL_HANDLE;
+        cloudImages_[i] = VK_NULL_HANDLE;
+        cloudMemories_[i] = VK_NULL_HANDLE;
+
         if (bloomFramebuffers_[i]) vkDestroyFramebuffer(device_, bloomFramebuffers_[i], nullptr);
         if (bloomViews_[i]) vkDestroyImageView(device_, bloomViews_[i], nullptr);
         if (bloomImages_[i]) vkDestroyImage(device_, bloomImages_[i], nullptr);
@@ -669,7 +703,7 @@ void VulkanContext::recreateSwapchain() {
     ++swapchainGen_;
 }
 
-bool VulkanContext::beginFrame(uint32_t& outImageIndex, VkCommandBuffer& outCmd) {
+bool VulkanContext::beginFrameCommands(uint32_t& outImageIndex, VkCommandBuffer& outCmd) {
     if (swapchain_ == VK_NULL_HANDLE || framebuffers_.empty()) {
         recreateSwapchain();
         return false;
@@ -691,12 +725,37 @@ bool VulkanContext::beginFrame(uint32_t& outImageIndex, VkCommandBuffer& outCmd)
 
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     vkBeginCommandBuffer(outCmd, &bi);
+    return true;
+}
 
+void VulkanContext::beginCloudPass(VkCommandBuffer cmd, int pingPongIdx) {
+    VkRenderPassBeginInfo rpbi{};
+    rpbi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+    rpbi.renderPass = bloomRenderPass_;
+    rpbi.framebuffer = cloudFramebuffers_[pingPongIdx & 1];
+    rpbi.renderArea.offset = {0, 0};
+    rpbi.renderArea.extent = bloomExtent_;
+    rpbi.clearValueCount = 0;
+    vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
+
+    VkViewport vp{};
+    vp.x = 0.0f;
+    vp.y = 0.0f;
+    vp.width = static_cast<float>(bloomExtent_.width);
+    vp.height = static_cast<float>(bloomExtent_.height);
+    vp.minDepth = 0.0f;
+    vp.maxDepth = 1.0f;
+    vkCmdSetViewport(cmd, 0, 1, &vp);
+
+    VkRect2D sc{{0, 0}, bloomExtent_};
+    vkCmdSetScissor(cmd, 0, 1, &sc);
+}
+
+void VulkanContext::beginScenePass(VkCommandBuffer cmd) {
     VkClearValue clears[2]{};
     clears[0].color = {{0.01f, 0.02f, 0.05f, 1.0f}};
     clears[1].depthStencil = {1.0f, 0};
 
-    // RFE 0.6.0: Begin offscreen RGBA16F HDR scene pass
     VkRenderPassBeginInfo rpbi{};
     rpbi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
     rpbi.renderPass = hdrRenderPass_;
@@ -705,8 +764,7 @@ bool VulkanContext::beginFrame(uint32_t& outImageIndex, VkCommandBuffer& outCmd)
     rpbi.renderArea.extent = swapExtent_;
     rpbi.clearValueCount = 2;
     rpbi.pClearValues = clears;
-
-    vkCmdBeginRenderPass(outCmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
+    vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
 
     // Negative viewport height -> standard Y-up GLM projection without flipping winding
     VkViewport vp{};
@@ -716,10 +774,15 @@ bool VulkanContext::beginFrame(uint32_t& outImageIndex, VkCommandBuffer& outCmd)
     vp.height = -static_cast<float>(swapExtent_.height);
     vp.minDepth = 0.0f;
     vp.maxDepth = 1.0f;
-    vkCmdSetViewport(outCmd, 0, 1, &vp);
+    vkCmdSetViewport(cmd, 0, 1, &vp);
 
     VkRect2D sc{{0, 0}, swapExtent_};
-    vkCmdSetScissor(outCmd, 0, 1, &sc);
+    vkCmdSetScissor(cmd, 0, 1, &sc);
+}
+
+bool VulkanContext::beginFrame(uint32_t& outImageIndex, VkCommandBuffer& outCmd) {
+    if (!beginFrameCommands(outImageIndex, outCmd)) return false;
+    beginScenePass(outCmd);
     return true;
 }
 
