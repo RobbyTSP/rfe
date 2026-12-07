@@ -33,6 +33,10 @@ struct WeatherState {
     float sleetMix = 0.0f;         // 0..1 freezing-line rain+snow mix (~5000-5450m)
     float iceStormFactor = 0.0f;   // 0..1 high-altitude jetstream ice storm (>6500m)
     const char* precipZoneName = "DRY";
+    // RFE 0.7.9: Dynamic Hurricane Wind Gusts & 3D Wind Velocity Vector
+    float windGustMs = 0.0f;       // Instantaneous gust surge above base wind (m/s)
+    float gustFactor = 0.0f;       // 0..1 normalized gust intensity
+    glm::vec3 windVec{5.0f, 0.0f, 2.7f}; // Instantaneous 3D wind vector (m/s)
 };
 
 class WeatherSystem {

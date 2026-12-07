@@ -34,6 +34,14 @@ public:
     // Finds the nearest South Col fixed rope segment within maxDist and returns closest point + uphill climb direction
     static bool findNearestFixedRope(const glm::dvec3& pos, const std::vector<FixedRopeSegment>& ropes,
                                      float maxDist, glm::vec3& outClosestPt, glm::vec3& outUpDir);
+
+    // RFE 0.7.9: Aerodynamic wind pressure acceleration (m/s^2) accounting for Himalayan air density & body/wing cross-section
+    static glm::vec3 computeWindAcceleration(const glm::vec3& windVec, float altitudeM,
+                                             float exposure01, float aeroCoeff = 0.012f);
+
+    // RFE 0.7.9: Dynamic catenary sag + wind-driven sideways bow & hurricane whip along a fixed-rope span (t in [0..1])
+    static glm::vec3 evalDynamicRopePoint(const FixedRopeSegment& seg, float t, float time,
+                                          const glm::vec3& windVec, float gustFactor);
 };
 
 } // namespace rfe

@@ -103,4 +103,47 @@ bool Physics::findNearestFixedRope(const glm::dvec3& pos, const std::vector<Fixe
     return found;
 }
 
+glm::vec3 Physics::computeWindAcceleration(const glm::vec3& windVec, float altitudeM,
+                                           float exposure01, float aeroCoeff) {
+    float speed = glm::length(windVec);
+    if (speed < 0.01f || exposure01 <= 0.001f) return glm::vec3(0.0f);
+    // Barometric air density ratio rho / rho_0 at Himalayan altitude
+    float airDensity = std::exp(-std::max(0.0f, altitudeM) / 8500.0f);
+    float mag = 0.5f * airDensity * aeroCoeff * speed * speed * exposure01;
+    return (windVec / speed) * mag;
+}
+
+glm::vec3 Physics::evalDynamicRopePoint(const FixedRopeSegment& seg, float t, float time,
+                                        const glm::vec3& windVec, float gustFactor) {
+    t = std::clamp(t, 0.0f, 1.0f);
+    glm::vec3 base = glm::mix(seg.a, seg.b, t);
+    float arch = 4.0f * t * (1.0f - t); // 0 at anchor pickets (t=0,1), 1 at midpoint
+    if (arch <= 1e-4f) return base;
+
+    glm::vec3 span = seg.b - seg.a;
+    float spanLen = glm::length(span);
+    glm::vec3 spanDir = (spanLen > 1e-3f) ? (span / spanLen) : glm::vec3(1.0f, 0.0f, 0.0f);
+
+    // Natural gravity catenary sag (scales with span length)
+    float sag = std::min(1.45f, spanLen * 0.032f) * arch;
+
+    // Project wind perpendicular to the rope axis -> sideways aerodynamic bow + storm whip oscillation
+    glm::vec3 windHoriz(windVec.x, 0.0f, windVec.z);
+    glm::vec3 windPerp = windHoriz - spanDir * glm::dot(windHoriz, spanDir);
+    float perpLen = glm::length(windPerp);
+    glm::vec3 windDisp(0.0f);
+    if (perpLen > 0.1f) {
+        glm::vec3 perpDir = windPerp / perpLen;
+        float bowAmp = std::min(spanLen * 0.09f, (perpLen * perpLen) * 0.00055f * (0.75f + 0.65f * gustFactor));
+        float phase = seg.a.x * 0.17f + seg.a.z * 0.23f;
+        float whip = std::sin(time * (4.2f + perpLen * 0.12f) + phase + t * 5.2f) * 0.65f
+                   + std::sin(time * (9.5f + perpLen * 0.18f) - phase + t * 9.8f) * 0.35f;
+        float whipAmp = std::min(0.45f, perpLen * 0.0065f * (0.6f + 0.8f * gustFactor));
+        windDisp = perpDir * (bowAmp + whip * whipAmp) * arch;
+        windDisp.y += std::abs(whip) * whipAmp * 0.35f * arch;
+    }
+
+    return base + glm::vec3(0.0f, -sag, 0.0f) + windDisp;
+}
+
 } // namespace rfe

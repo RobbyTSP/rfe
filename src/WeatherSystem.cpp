@@ -123,12 +123,26 @@ WeatherState WeatherSystem::update(float dt, float totalTime, float altitudeM, c
     flash_ *= std::exp(-7.5f * dt);
     if (flash_ < 0.005f) flash_ = 0.0f;
 
+    // RFE 0.7.9: Multi-harmonic Himalayan Jetstream & Hurricane Gust Simulation
+    float gWave1 = 0.5f + 0.5f * std::sin(totalTime * 0.52f + worldPos.x * 0.0014f);
+    float gWave2 = 0.5f + 0.5f * std::sin(totalTime * 1.37f - worldPos.z * 0.0021f + 1.4f);
+    float gWave3 = 0.5f + 0.5f * std::sin(totalTime * 3.10f + 0.7f);
+    float gustEnv = std::pow(gWave1 * 0.55f + gWave2 * 0.30f + gWave3 * 0.15f, 2.2f);
+    float altGustBoost = 1.0f + std::clamp((altitudeM - 5600.0f) / 3000.0f, 0.0f, 1.0f) * 0.65f;
+    float gustMs = wind_ * gustEnv * (0.48f + 0.25f * frontIntensity) * altGustBoost;
+    float totalWindMs = wind_ + gustMs;
+
+    // Slight shifting jetstream azimuth (+X/+Z prevailing west-southwest Himalayan jetstream)
+    float windAz = 0.49f + 0.26f * std::sin(totalTime * 0.21f) + 0.12f * std::sin(totalTime * 0.85f);
+    float turbUp = (gWave3 - 0.5f) * totalWindMs * 0.08f * gustEnv;
+    glm::vec3 windVec(std::cos(windAz) * totalWindMs, turbUp, std::sin(windAz) * totalWindMs);
+
     WeatherState st;
     st.type = targetType_;
     st.name = wName;
     st.rainIntensity = rain_;
     st.snowIntensity = snow_;
-    st.windSpeedMs = wind_;
+    st.windSpeedMs = totalWindMs;
     st.fogDensity = fog_;
     st.overcast = overcast_;
     st.freshSnow = freshSnow_;
@@ -141,6 +155,9 @@ WeatherState WeatherSystem::update(float dt, float totalTime, float altitudeM, c
     st.sleetMix = sleetMix;
     st.iceStormFactor = iceStorm;
     st.precipZoneName = zoneName;
+    st.windGustMs = gustMs;
+    st.gustFactor = std::clamp(gustEnv, 0.0f, 1.0f);
+    st.windVec = windVec;
     return st;
 }
 
