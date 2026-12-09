@@ -1,7 +1,7 @@
 #pragma once
 
 #define RFE_ENGINE_NAME    "Rocolly Foxy Engine"
-#define RFE_VERSION_STRING "0.7.9-beta"
+#define RFE_VERSION_STRING "0.8.0-beta"
 
 #include "rfe/Logger.hpp"
 #include "rfe/Window.hpp"
@@ -14,3 +14,4 @@
 #include "rfe/AudioEngine.hpp"
 #include "rfe/HudRenderer.hpp"
 #include "rfe/Physics.hpp"
+#include "rfe/ModelLoader.hpp"
