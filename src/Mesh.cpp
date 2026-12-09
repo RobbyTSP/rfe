@@ -51,6 +51,14 @@ void Mesh::draw(VkCommandBuffer cmd) const {
     vkCmdDrawIndexed(cmd, indexCount_, 1, 0, 0, 0);
 }
 
+void Mesh::drawInstanced(VkCommandBuffer cmd, uint32_t instanceCount, uint32_t firstInstance) const {
+    if (indexCount_ == 0 || instanceCount == 0) return;
+    VkDeviceSize off = 0;
+    vkCmdBindVertexBuffers(cmd, 0, 1, &vbo_.handle, &off);
+    vkCmdBindIndexBuffer(cmd, ebo_.handle, 0, VK_INDEX_TYPE_UINT32);
+    vkCmdDrawIndexed(cmd, indexCount_, instanceCount, 0, 0, firstInstance);
+}
+
 Mesh Mesh::createGeodesicDomeTent(const VulkanContext& ctx, float radius, float height) {
     constexpr int kRings = 8;
     constexpr int kSectors = 16;

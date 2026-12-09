@@ -20,6 +20,9 @@ public:
     bool upload(const VulkanContext& ctx, const std::vector<MeshVertex>& verts, const std::vector<uint32_t>& indices);
     void destroy(const VulkanContext& ctx);
     void draw(VkCommandBuffer cmd) const;
+    // RFE 0.8.1: Hardware GPU instanced draw (expects per-instance vertex buffer bound at binding 1)
+    void drawInstanced(VkCommandBuffer cmd, uint32_t instanceCount, uint32_t firstInstance = 0) const;
+    uint32_t indexCount() const { return indexCount_; }
 
     static Mesh createGeodesicDomeTent(const VulkanContext& ctx, float radius = 2.4f, float height = 1.9f);
     // RFE 0.5.5: Detailed enterable 3D expedition tent (double-walled shell + vestibule, poles/guy-lines, hinged flap, insulated floor)

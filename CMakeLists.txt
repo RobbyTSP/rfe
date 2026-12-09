@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(RocollyFoxyEngine VERSION 0.8.0 LANGUAGES CXX)
+project(RocollyFoxyEngine VERSION 0.8.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -51,6 +51,7 @@ add_library(rfe_engine STATIC
     src/HudRenderer.cpp
     src/Physics.cpp
     src/ModelLoader.cpp
+    src/Scene.cpp
 )
 add_library(rfe::engine ALIAS rfe_engine)
 
@@ -70,7 +71,7 @@ target_compile_definitions(rfe_engine PUBLIC
     GLM_FORCE_DEPTH_ZERO_TO_ONE
     RFE_VERSION_MAJOR=0
     RFE_VERSION_MINOR=8
-    RFE_VERSION_PATCH=0
+    RFE_VERSION_PATCH=1
 )
 
 target_link_libraries(rfe_engine PUBLIC
