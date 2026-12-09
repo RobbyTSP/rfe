@@ -49,6 +49,7 @@ Key keysymToRfeKey(KeySym ks) {
         case XK_F4:           return Key::F4;
         case XK_F5:           return Key::F5;
         case XK_F6:           return Key::F6;
+        case XK_F7:           return Key::F7;
         case XK_1:            return Key::Num1;
         case XK_2:            return Key::Num2;
         case XK_3:            return Key::Num3;
