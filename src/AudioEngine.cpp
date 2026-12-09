@@ -817,6 +817,13 @@ void AudioEngine::setInsideTent(bool insideTent, bool flapClosed) {
     tentFlapClosed_ = flapClosed;
 }
 
+void AudioEngine::setMasterVolume(float volume01) {
+    masterVolume_ = std::clamp(volume01, 0.0f, 1.5f);
+    if (initialized_) {
+        alListenerf(AL_GAIN, masterVolume_);
+    }
+}
+
 void AudioEngine::setCampOcclusion(size_t campIndex, float occlusion01) {
     if (!initialized_ || !efxActive_ || campIndex >= campFilters_.size()) return;
     uint32_t cf = campFilters_[campIndex];

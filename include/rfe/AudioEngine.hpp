@@ -51,6 +51,10 @@ public:
     // RFE 0.5.7 & 0.5.9.2: Cozy tent interior acoustics (deep EFX low-pass on direct+reverb + gain cut + soft gas stove hiss)
     void setInsideTent(bool insideTent, bool flapClosed = true);
 
+    // RFE 0.8.5: Live master gain control for In-Engine Debug-UI & settings
+    void setMasterVolume(float volume01);
+    float masterVolume() const { return masterVolume_; }
+
     // 3D positional one-shot sound triggers
     void triggerFootstepAt(const glm::vec3& worldPos, SurfaceMaterial mat = SurfaceMaterial::Snow);
     void triggerIceAxeAt(const glm::vec3& worldPos);
@@ -102,6 +106,7 @@ private:
     float tentShelter_ = 0.0f;
     bool insideTent_ = false;
     bool tentFlapClosed_ = true;
+    float masterVolume_ = 1.0f;
     float campBeaconIntensity_ = 0.0f;
     uint32_t reverbEffect_ = 0;
     uint32_t reverbSlot_ = 0;

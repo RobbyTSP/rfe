@@ -50,6 +50,7 @@ Key keysymToRfeKey(KeySym ks) {
         case XK_F5:           return Key::F5;
         case XK_F6:           return Key::F6;
         case XK_F7:           return Key::F7;
+        case XK_F8:           return Key::F8;
         case XK_1:            return Key::Num1;
         case XK_2:            return Key::Num2;
         case XK_3:            return Key::Num3;
@@ -271,6 +272,8 @@ void Window::pollEvents(WindowEvents& outEvents, const std::function<void(Key)>&
             }
 
             case ButtonPress:
+                mouseX_ = static_cast<float>(ev.xbutton.x);
+                mouseY_ = static_cast<float>(ev.xbutton.y);
                 if (ev.xbutton.button == Button4) {
                     outEvents.wheelDelta += 1;
                 } else if (ev.xbutton.button == Button5) {
@@ -282,12 +285,16 @@ void Window::pollEvents(WindowEvents& outEvents, const std::function<void(Key)>&
                 break;
 
             case ButtonRelease:
+                mouseX_ = static_cast<float>(ev.xbutton.x);
+                mouseY_ = static_cast<float>(ev.xbutton.y);
                 if (ev.xbutton.button < 8) {
                     mouseButtons_[ev.xbutton.button] = false;
                 }
                 break;
 
             case MotionNotify:
+                mouseX_ = static_cast<float>(ev.xmotion.x);
+                mouseY_ = static_cast<float>(ev.xmotion.y);
                 // Fallback mouse-look if XInput2 is unavailable on this X11 server
                 if (xiOpcode_ < 0 && mouseCaptured_) {
                     int cx = static_cast<int>(width_ / 2);

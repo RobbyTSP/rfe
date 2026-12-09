@@ -19,7 +19,7 @@ enum class Key : uint16_t {
     E, Q, F, G, H, J, K, L, M, N, P, T, V, C, B, R, X, U, I,
     Space, LShift, LCtrl, Tab, Escape,
     LeftBracket, RightBracket,
-    F3, F4, F5, F6, F7,
+    F3, F4, F5, F6, F7, F8,
     Num1, Num2, Num3, Num4, Num5, Num6,
     Count
 };
@@ -54,6 +54,8 @@ public:
 
     bool isKeyDown(Key k) const;
     bool isMouseButtonDown(int button) const; // 1 = LMB, 3 = RMB
+    float mouseX() const { return mouseX_; }
+    float mouseY() const { return mouseY_; }
 
     uint32_t width() const { return width_; }
     uint32_t height() const { return height_; }
@@ -74,6 +76,8 @@ private:
     bool hasFocus_ = true;
     bool keys_[static_cast<size_t>(Key::Count)]{};
     bool mouseButtons_[8]{};
+    float mouseX_ = 0.0f;
+    float mouseY_ = 0.0f;
 };
 
 } // namespace rfe
