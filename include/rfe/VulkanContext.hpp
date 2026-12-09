@@ -1,6 +1,7 @@
 #pragma once
 #include <vulkan/vulkan.h>
 #include "rfe/Window.hpp"
+#include "rfe/TextureCodec.hpp"
 #include <vector>
 #include <string>
 #include <cstdint>
@@ -20,6 +21,8 @@ struct Texture2D {
     VkSampler sampler = VK_NULL_HANDLE;
     uint32_t width = 0;
     uint32_t height = 0;
+    VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
+    VkDeviceSize vramBytes = 0;
 };
 
 // RFE 0.6.9: Hardware Vulkan GPU Timestamp Profiler passes
@@ -82,6 +85,11 @@ public:
 
     bool createTexture2D(uint32_t w, uint32_t h, const void* rgbaData, Texture2D& outTex) const;
     bool createTexture2D_Mipmapped(uint32_t w, uint32_t h, const void* rgbaData, bool repeatWrap, Texture2D& outTex) const;
+    // RFE 0.8.2: Hardware-compressed BC7/KTX2 mipmapped texture upload (4x lower VRAM vs RGBA8)
+    bool createTexture2D_Compressed(uint32_t w, uint32_t h, VkFormat format,
+                                    const std::vector<CompressedMip>& mips,
+                                    bool repeatWrap, Texture2D& outTex) const;
+    bool supportsBC7() const { return bc7Supported_; }
     bool createTexture2D_R16(uint32_t w, uint32_t h, const uint16_t* r16Data, Texture2D& outTex) const;
     void updateTexture2D(Texture2D& tex, uint32_t w, uint32_t h, const void* rgbaData) const;
     void destroyTexture2D(Texture2D& tex) const;
@@ -164,6 +172,7 @@ private:
 
     uint32_t currentFrame_ = 0;
     bool framebufferResized_ = false;
+    bool bc7Supported_ = false;
 
     // RFE 0.6.9: Hardware GPU Timestamp Query Pools (stall-free double-buffered readback)
     static constexpr uint32_t kTimestampQueriesPerFrame = 2 + 2 * static_cast<uint32_t>(GpuPass::Count); // Exact 14 queries: [0]=start,[1]=end,[2..13]=6 passes

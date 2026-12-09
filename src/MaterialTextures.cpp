@@ -1,4 +1,5 @@
 #include "rfe/MaterialTextures.hpp"
+#include "rfe/TextureCodec.hpp"
 #include "rfe/Logger.hpp"
 #include <algorithm>
 #include <cmath>
@@ -270,34 +271,84 @@ void generateIce4K(uint32_t res, std::vector<uint8_t>& outRgba) {
     buildNormalAndPack(res, height, crackMask, sssTrans, 34.0f, outRgba);
 }
 
+bool prepareKtx2Material(const std::string& name, uint32_t res,
+                         void (*genFn)(uint32_t, std::vector<uint8_t>&),
+                         Ktx2Image& outKtx2) {
+    std::string ktxPath = "rfe_" + name + "_" + std::to_string(res) + ".ktx2";
+    if (TextureCodec::loadKtx2(ktxPath, outKtx2) &&
+        outKtx2.width == res && outKtx2.height == res &&
+        outKtx2.vkFormat == VK_FORMAT_BC7_UNORM_BLOCK) {
+        RFE_LOG("MaterialTextures", "Loaded cached KTX2/BC7 %ux%u %s texture (%.2f MB)",
+                res, res, name.c_str(), static_cast<double>(outKtx2.totalBytes()) / (1024.0 * 1024.0));
+        return true;
+    }
+
+    std::vector<uint8_t> rgba;
+    std::string rawCache = "rfe_" + name + "_" + std::to_string(res) + ".bin";
+    if (!loadCache(rawCache, res, rgba)) {
+        RFE_LOG("MaterialTextures", "Generating %ux%u seamless PBR %s texture...", res, res, name.c_str());
+        genFn(res, rgba);
+    } else {
+        RFE_LOG("MaterialTextures", "Transcoding cached %ux%u %s RGBA8 -> BC7/KTX2...", res, res, name.c_str());
+    }
+
+    outKtx2 = TextureCodec::buildBC7MipChain(res, res, rgba.data());
+    if (outKtx2.empty()) return false;
+    if (TextureCodec::saveKtx2(ktxPath, outKtx2)) {
+        RFE_LOG("MaterialTextures", "Saved KTX2/BC7 %ux%u %s cache (%.2f MB | 4:1 vs RGBA8)",
+                res, res, name.c_str(), static_cast<double>(outKtx2.totalBytes()) / (1024.0 * 1024.0));
+    }
+    return true;
+}
+
 } // namespace
 
 bool MaterialTextures::init(const VulkanContext& vk, uint32_t resolution) {
     if (resolution < 2) return false;
     resolution_ = resolution;
+    bc7Active_ = vk.supportsBC7();
+    streamedCount_ = 0;
+
+    if (bc7Active_) {
+        Ktx2Image snowKtx, rockKtx, iceKtx;
+        if (!prepareKtx2Material("snow", resolution, generateSnow4K, snowKtx) ||
+            !vk.createTexture2D_Compressed(snowKtx.width, snowKtx.height, snowKtx.vkFormat, snowKtx.mips, true, snow4K_)) {
+            return false;
+        }
+        if (!prepareKtx2Material("rock", resolution, generateRock4K, rockKtx) ||
+            !vk.createTexture2D_Compressed(rockKtx.width, rockKtx.height, rockKtx.vkFormat, rockKtx.mips, true, rock4K_)) {
+            vk.destroyTexture2D(snow4K_);
+            return false;
+        }
+        if (!prepareKtx2Material("ice", resolution, generateIce4K, iceKtx) ||
+            !vk.createTexture2D_Compressed(iceKtx.width, iceKtx.height, iceKtx.vkFormat, iceKtx.mips, true, ice4K_)) {
+            vk.destroyTexture2D(rock4K_);
+            vk.destroyTexture2D(snow4K_);
+            return false;
+        }
+        streamedCount_ = 3;
+        ++generation_;
+        RFE_LOG("MaterialTextures", "4K BC7/KTX2 PBR pack ready (%.1f MB VRAM vs %.1f MB RGBA8 | 4x savings)",
+                static_cast<double>(totalVramBytes()) / (1024.0 * 1024.0),
+                static_cast<double>(uncompressedEstimateBytes()) / (1024.0 * 1024.0));
+        return true;
+    }
+
     std::string snowCache = "rfe_snow_" + std::to_string(resolution) + ".bin";
     std::string rockCache = "rfe_rock_" + std::to_string(resolution) + ".bin";
     std::string iceCache  = "rfe_ice_"  + std::to_string(resolution) + ".bin";
 
     std::vector<uint8_t> snowRgba;
     if (!loadCache(snowCache, resolution, snowRgba)) {
-        RFE_LOG("MaterialTextures", "Generating %ux%u seamless 4K PBR snow texture...", resolution, resolution);
         generateSnow4K(resolution, snowRgba);
         saveCache(snowCache, resolution, snowRgba);
-    } else {
-        RFE_LOG("MaterialTextures", "Loaded cached %ux%u 4K snow texture", resolution, resolution);
     }
-    if (!vk.createTexture2D_Mipmapped(resolution, resolution, snowRgba.data(), true, snow4K_)) {
-        return false;
-    }
+    if (!vk.createTexture2D_Mipmapped(resolution, resolution, snowRgba.data(), true, snow4K_)) return false;
 
     std::vector<uint8_t> rockRgba;
     if (!loadCache(rockCache, resolution, rockRgba)) {
-        RFE_LOG("MaterialTextures", "Generating %ux%u seamless 4K PBR rock texture...", resolution, resolution);
         generateRock4K(resolution, rockRgba);
         saveCache(rockCache, resolution, rockRgba);
-    } else {
-        RFE_LOG("MaterialTextures", "Loaded cached %ux%u 4K rock texture", resolution, resolution);
     }
     if (!vk.createTexture2D_Mipmapped(resolution, resolution, rockRgba.data(), true, rock4K_)) {
         vk.destroyTexture2D(snow4K_);
@@ -306,11 +357,8 @@ bool MaterialTextures::init(const VulkanContext& vk, uint32_t resolution) {
 
     std::vector<uint8_t> iceRgba;
     if (!loadCache(iceCache, resolution, iceRgba)) {
-        RFE_LOG("MaterialTextures", "Generating %ux%u seamless 4K PBR glacier ice texture...", resolution, resolution);
         generateIce4K(resolution, iceRgba);
         saveCache(iceCache, resolution, iceRgba);
-    } else {
-        RFE_LOG("MaterialTextures", "Loaded cached %ux%u 4K glacier ice texture", resolution, resolution);
     }
     if (!vk.createTexture2D_Mipmapped(resolution, resolution, iceRgba.data(), true, ice4K_)) {
         vk.destroyTexture2D(rock4K_);
@@ -318,11 +366,101 @@ bool MaterialTextures::init(const VulkanContext& vk, uint32_t resolution) {
         return false;
     }
 
-    RFE_LOG("MaterialTextures", "4K PBR material pack ready (Snow, Rock & Glacier Ice | 16x Anisotropic + Mipmaps)");
+    streamedCount_ = 3;
+    ++generation_;
+    RFE_LOG("MaterialTextures", "4K RGBA8 PBR material pack ready (16x Anisotropic + Mipmaps)");
+    return true;
+}
+
+bool MaterialTextures::initAsync(const VulkanContext& vk, AssetStreamer& streamer, uint32_t resolution) {
+    if (resolution < 2) return false;
+    resolution_ = resolution;
+    bc7Active_ = vk.supportsBC7();
+    streamedCount_ = 0;
+    aliveToken_ = std::make_shared<std::atomic<bool>>(true);
+
+    // 1. Instant-boot lightweight 256x256 seamless placeholders (<15ms startup, zero black-screen wait!)
+    constexpr uint32_t kBootRes = 256;
+    std::vector<uint8_t> bootSnow, bootRock, bootIce;
+    generateSnow4K(kBootRes, bootSnow);
+    generateRock4K(kBootRes, bootRock);
+    generateIce4K(kBootRes, bootIce);
+
+    if (!vk.createTexture2D_Mipmapped(kBootRes, kBootRes, bootSnow.data(), true, snow4K_) ||
+        !vk.createTexture2D_Mipmapped(kBootRes, kBootRes, bootRock.data(), true, rock4K_) ||
+        !vk.createTexture2D_Mipmapped(kBootRes, kBootRes, bootIce.data(),  true, ice4K_)) {
+        shutdown(vk);
+        return false;
+    }
+    ++generation_;
+    RFE_LOG("MaterialTextures", "Instant 256px PBR placeholders ready; streaming %ux%u %s textures asynchronously...",
+            resolution, resolution, bc7Active_ ? "BC7/KTX2" : "RGBA8");
+
+    // 2. Dispatch 3 parallel background jobs (Snow, Rock, Glacier Ice) on AssetStreamer worker threads
+    auto scheduleMat = [&](const char* matName, void (*genFn)(uint32_t, std::vector<uint8_t>&), Texture2D* targetTex) {
+        std::string nameStr(matName);
+        bool useBC7 = bc7Active_;
+        uint32_t targetRes = resolution_;
+        auto token = aliveToken_;
+
+        streamer.submit([this, &vk, &streamer, nameStr, genFn, targetTex, useBC7, targetRes, token]() {
+            if (!token->load(std::memory_order_acquire)) return;
+
+            if (useBC7) {
+                auto ktxPtr = std::make_shared<Ktx2Image>();
+                if (!prepareKtx2Material(nameStr, targetRes, genFn, *ktxPtr)) return;
+                if (!token->load(std::memory_order_acquire)) return;
+
+                streamer.enqueueMainThread([this, &vk, nameStr, targetTex, ktxPtr, token]() {
+                    if (!token->load(std::memory_order_acquire)) return;
+                    Texture2D newTex{};
+                    if (vk.createTexture2D_Compressed(ktxPtr->width, ktxPtr->height, ktxPtr->vkFormat, ktxPtr->mips, true, newTex)) {
+                        vk.waitIdle();
+                        vk.destroyTexture2D(*targetTex);
+                        *targetTex = newTex;
+                        ++streamedCount_;
+                        ++generation_;
+                        RFE_LOG("MaterialTextures", "Streamed 4K BC7/KTX2 '%s' -> GPU (%.1f MB VRAM | %u/3 ready)",
+                                nameStr.c_str(), static_cast<double>(newTex.vramBytes) / (1024.0 * 1024.0), streamedCount_);
+                    }
+                });
+            } else {
+                auto rgbaPtr = std::make_shared<std::vector<uint8_t>>();
+                std::string rawCache = "rfe_" + nameStr + "_" + std::to_string(targetRes) + ".bin";
+                if (!loadCache(rawCache, targetRes, *rgbaPtr)) {
+                    genFn(targetRes, *rgbaPtr);
+                    saveCache(rawCache, targetRes, *rgbaPtr);
+                }
+                if (!token->load(std::memory_order_acquire)) return;
+
+                streamer.enqueueMainThread([this, &vk, nameStr, targetTex, targetRes, rgbaPtr, token]() {
+                    if (!token->load(std::memory_order_acquire)) return;
+                    Texture2D newTex{};
+                    if (vk.createTexture2D_Mipmapped(targetRes, targetRes, rgbaPtr->data(), true, newTex)) {
+                        vk.waitIdle();
+                        vk.destroyTexture2D(*targetTex);
+                        *targetTex = newTex;
+                        ++streamedCount_;
+                        ++generation_;
+                        RFE_LOG("MaterialTextures", "Streamed 4K RGBA8 '%s' -> GPU (%u/3 ready)",
+                                nameStr.c_str(), streamedCount_);
+                    }
+                });
+            }
+        });
+    };
+
+    scheduleMat("snow", generateSnow4K, &snow4K_);
+    scheduleMat("rock", generateRock4K, &rock4K_);
+    scheduleMat("ice",  generateIce4K,  &ice4K_);
     return true;
 }
 
 void MaterialTextures::shutdown(const VulkanContext& vk) {
+    if (aliveToken_) {
+        aliveToken_->store(false, std::memory_order_release);
+        aliveToken_.reset();
+    }
     vk.destroyTexture2D(ice4K_);
     vk.destroyTexture2D(rock4K_);
     vk.destroyTexture2D(snow4K_);

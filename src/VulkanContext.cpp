@@ -198,6 +198,17 @@ bool VulkanContext::createLogicalDevice() {
     if (supportedFeats.samplerAnisotropy) {
         feats.samplerAnisotropy = VK_TRUE;
     }
+    bc7Supported_ = false;
+    if (supportedFeats.textureCompressionBC) {
+        VkFormatProperties fp{};
+        vkGetPhysicalDeviceFormatProperties(physDevice_, VK_FORMAT_BC7_UNORM_BLOCK, &fp);
+        VkFormatFeatureFlags reqFlags = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+        if ((fp.optimalTilingFeatures & reqFlags) == reqFlags) {
+            feats.textureCompressionBC = VK_TRUE;
+            bc7Supported_ = true;
+        }
+    }
+    RFE_LOG("Vulkan", "Hardware BC7 texture compression: %s", bc7Supported_ ? "SUPPORTED" : "FALLBACK RGBA8");
     const char* devExts[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
 
     VkDeviceCreateInfo ci{};
@@ -1095,6 +1106,8 @@ bool VulkanContext::createTexture2D(uint32_t w, uint32_t h, const void* rgbaData
     ai.memoryTypeIndex = findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     if (vkAllocateMemory(device_, &ai, nullptr, &outTex.memory) != VK_SUCCESS) return false;
     vkBindImageMemory(device_, outTex.image, outTex.memory, 0);
+    outTex.format = VK_FORMAT_R8G8B8A8_UNORM;
+    outTex.vramBytes = req.size;
 
     VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     vci.image = outTex.image;
@@ -1148,6 +1161,8 @@ bool VulkanContext::createTexture2D_Mipmapped(uint32_t w, uint32_t h, const void
     ai.memoryTypeIndex = findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     if (vkAllocateMemory(device_, &ai, nullptr, &outTex.memory) != VK_SUCCESS) return false;
     vkBindImageMemory(device_, outTex.image, outTex.memory, 0);
+    outTex.format = VK_FORMAT_R8G8B8A8_UNORM;
+    outTex.vramBytes = req.size;
 
     // Upload mip 0 via staging buffer and generate full mip chain on GPU
     VkDeviceSize bytes = static_cast<VkDeviceSize>(w) * h * 4;
@@ -1263,6 +1278,137 @@ bool VulkanContext::createTexture2D_Mipmapped(uint32_t w, uint32_t h, const void
     return true;
 }
 
+bool VulkanContext::createTexture2D_Compressed(uint32_t w, uint32_t h, VkFormat format,
+                                               const std::vector<CompressedMip>& mips,
+                                               bool repeatWrap, Texture2D& outTex) const {
+    if (w == 0 || h == 0 || mips.empty()) return false;
+    outTex = {};
+    outTex.width = w;
+    outTex.height = h;
+    outTex.format = format;
+    uint32_t mipLevels = static_cast<uint32_t>(mips.size());
+
+    VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ici.imageType = VK_IMAGE_TYPE_2D;
+    ici.extent = {w, h, 1};
+    ici.mipLevels = mipLevels;
+    ici.arrayLayers = 1;
+    ici.format = format;
+    ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    ici.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    ici.samples = VK_SAMPLE_COUNT_1_BIT;
+    ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+
+    if (vkCreateImage(device_, &ici, nullptr, &outTex.image) != VK_SUCCESS) return false;
+
+    VkMemoryRequirements req{};
+    vkGetImageMemoryRequirements(device_, outTex.image, &req);
+    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    ai.allocationSize = req.size;
+    ai.memoryTypeIndex = findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (vkAllocateMemory(device_, &ai, nullptr, &outTex.memory) != VK_SUCCESS) {
+        destroyTexture2D(outTex);
+        return false;
+    }
+    vkBindImageMemory(device_, outTex.image, outTex.memory, 0);
+    outTex.vramBytes = req.size;
+
+    // Pack all pre-compressed BC7 mip levels into a single 16-byte aligned staging buffer
+    VkDeviceSize totalBytes = 0;
+    std::vector<VkBufferImageCopy> regions;
+    regions.reserve(mipLevels);
+    for (uint32_t lvl = 0; lvl < mipLevels; ++lvl) {
+        totalBytes = (totalBytes + 15ULL) & ~15ULL;
+        VkBufferImageCopy reg{};
+        reg.bufferOffset = totalBytes;
+        reg.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        reg.imageSubresource.mipLevel = lvl;
+        reg.imageSubresource.baseArrayLayer = 0;
+        reg.imageSubresource.layerCount = 1;
+        reg.imageExtent = {std::max(1u, mips[lvl].width), std::max(1u, mips[lvl].height), 1};
+        regions.push_back(reg);
+        totalBytes += mips[lvl].data.size();
+    }
+
+    Buffer staging{};
+    if (!createBuffer(totalBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, staging)) {
+        destroyTexture2D(outTex);
+        return false;
+    }
+    void* mapped = nullptr;
+    if (vkMapMemory(device_, staging.memory, 0, totalBytes, 0, &mapped) != VK_SUCCESS || !mapped) {
+        destroyBuffer(staging);
+        destroyTexture2D(outTex);
+        return false;
+    }
+    uint8_t* dstBytes = static_cast<uint8_t*>(mapped);
+    for (uint32_t lvl = 0; lvl < mipLevels; ++lvl) {
+        std::memcpy(dstBytes + regions[lvl].bufferOffset, mips[lvl].data.data(), mips[lvl].data.size());
+    }
+    vkUnmapMemory(device_, staging.memory);
+
+    VkCommandBuffer cmd = beginSingleTimeCommands();
+    VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    barrier.image = outTex.image;
+    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, mipLevels, 0, 1};
+    barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    barrier.srcAccessMask = 0;
+    barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         0, 0, nullptr, 0, nullptr, 1, &barrier);
+
+    vkCmdCopyBufferToImage(cmd, staging.handle, outTex.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                           static_cast<uint32_t>(regions.size()), regions.data());
+
+    barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                         0, 0, nullptr, 0, nullptr, 1, &barrier);
+    endSingleTimeCommands(cmd);
+    destroyBuffer(staging);
+
+    VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    vci.image = outTex.image;
+    vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vci.format = format;
+    vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, mipLevels, 0, 1};
+    if (vkCreateImageView(device_, &vci, nullptr, &outTex.view) != VK_SUCCESS) {
+        destroyTexture2D(outTex);
+        return false;
+    }
+
+    VkPhysicalDeviceProperties props{};
+    vkGetPhysicalDeviceProperties(physDevice_, &props);
+    VkPhysicalDeviceFeatures supported{};
+    vkGetPhysicalDeviceFeatures(physDevice_, &supported);
+
+    VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    sci.magFilter = VK_FILTER_LINEAR;
+    sci.minFilter = VK_FILTER_LINEAR;
+    sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+    VkSamplerAddressMode mode = repeatWrap ? VK_SAMPLER_ADDRESS_MODE_REPEAT : VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    sci.addressModeU = mode;
+    sci.addressModeV = mode;
+    sci.addressModeW = mode;
+    sci.minLod = 0.0f;
+    sci.maxLod = static_cast<float>(mipLevels);
+    sci.anisotropyEnable = supported.samplerAnisotropy ? VK_TRUE : VK_FALSE;
+    sci.maxAnisotropy = supported.samplerAnisotropy ? std::min(16.0f, props.limits.maxSamplerAnisotropy) : 1.0f;
+    if (vkCreateSampler(device_, &sci, nullptr, &outTex.sampler) != VK_SUCCESS) {
+        destroyTexture2D(outTex);
+        return false;
+    }
+
+    return true;
+}
+
 bool VulkanContext::createTexture2D_R16(uint32_t w, uint32_t h, const uint16_t* r16Data, Texture2D& outTex) const {
     outTex.width = w;
     outTex.height = h;
@@ -1288,6 +1434,8 @@ bool VulkanContext::createTexture2D_R16(uint32_t w, uint32_t h, const uint16_t* 
     ai.memoryTypeIndex = findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     if (vkAllocateMemory(device_, &ai, nullptr, &outTex.memory) != VK_SUCCESS) return false;
     vkBindImageMemory(device_, outTex.image, outTex.memory, 0);
+    outTex.format = VK_FORMAT_R8G8B8A8_UNORM;
+    outTex.vramBytes = req.size;
 
     VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     vci.image = outTex.image;
