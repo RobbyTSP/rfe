@@ -1153,4 +1153,117 @@ Mesh Mesh::createHelicopterRotor(const VulkanContext& ctx) {
     return m;
 }
 
+Mesh Mesh::createFirstPersonIceAxe(const VulkanContext& ctx) {
+    std::vector<MeshVertex> verts;
+    std::vector<uint32_t> indices;
+
+    auto addPart = [&](const glm::vec3& c, const glm::vec3& h) {
+        glm::vec3 p000 = c + glm::vec3(-h.x, -h.y, -h.z);
+        glm::vec3 p100 = c + glm::vec3( h.x, -h.y, -h.z);
+        glm::vec3 p110 = c + glm::vec3( h.x,  h.y, -h.z);
+        glm::vec3 p010 = c + glm::vec3(-h.x,  h.y, -h.z);
+        glm::vec3 p001 = c + glm::vec3(-h.x, -h.y,  h.z);
+        glm::vec3 p101 = c + glm::vec3( h.x, -h.y,  h.z);
+        glm::vec3 p111 = c + glm::vec3( h.x,  h.y,  h.z);
+        glm::vec3 p011 = c + glm::vec3(-h.x,  h.y,  h.z);
+        addQuad(verts, indices, p001, p101, p111, p011, {0,0}, {1,0}, {1,1}, {0,1}, false);
+        addQuad(verts, indices, p100, p000, p010, p110, {0,0}, {1,0}, {1,1}, {0,1}, false);
+        addQuad(verts, indices, p000, p001, p011, p010, {0,0}, {1,0}, {1,1}, {0,1}, false);
+        addQuad(verts, indices, p101, p100, p110, p111, {0,0}, {1,0}, {1,1}, {0,1}, false);
+        addQuad(verts, indices, p011, p111, p110, p010, {0,0}, {1,0}, {1,1}, {0,1}, false);
+        addQuad(verts, indices, p000, p100, p101, p001, {0,0}, {1,0}, {1,1}, {0,1}, false);
+    };
+
+    // Insulated expedition down sleeve + alpine climbing glove gripping the shaft (local -Z = forward into scene)
+    addTubeSegment(verts, indices, {0.10f, -0.34f, 0.24f}, {0.02f, -0.08f, 0.04f}, 0.052f, 8);
+    addPart({0.00f, -0.05f, 0.00f}, {0.044f, 0.048f, 0.056f}); // Heavy grip mitten
+
+    // Anodized aluminum mountaineering ice-axe shaft + rubber grip + bottom spike
+    addTubeSegment(verts, indices, {0.0f, -0.26f, 0.02f}, {0.0f, 0.26f, -0.04f}, 0.014f, 7);
+    addTubeSegment(verts, indices, {0.0f, -0.31f, 0.03f}, {0.0f, -0.25f, 0.02f}, 0.009f, 6);
+
+    // Forged steel curved ice-pick (pointing forward -Z) + flat snow adze (+Z)
+    addPart({0.0f, 0.265f, -0.05f}, {0.012f, 0.020f, 0.045f}); // Head crown
+    addPart({0.0f, 0.252f, -0.145f}, {0.007f, 0.015f, 0.068f}); // Pick blade
+    addPart({0.0f, 0.232f, -0.215f}, {0.005f, 0.011f, 0.028f}); // Curved pick tip
+    addPart({0.0f, 0.262f,  0.035f}, {0.028f, 0.008f, 0.042f}); // Wide rear snow adze
+
+    computeFlatNormals(verts, indices);
+    Mesh m;
+    m.upload(ctx, verts, indices);
+    return m;
+}
+
+Mesh Mesh::createFirstPersonGpsCompass(const VulkanContext& ctx) {
+    std::vector<MeshVertex> verts;
+    std::vector<uint32_t> indices;
+
+    auto addPart = [&](const glm::vec3& c, const glm::vec3& h) {
+        glm::vec3 p000 = c + glm::vec3(-h.x, -h.y, -h.z);
+        glm::vec3 p100 = c + glm::vec3( h.x, -h.y, -h.z);
+        glm::vec3 p110 = c + glm::vec3( h.x,  h.y, -h.z);
+        glm::vec3 p010 = c + glm::vec3(-h.x,  h.y, -h.z);
+        glm::vec3 p001 = c + glm::vec3(-h.x, -h.y,  h.z);
+        glm::vec3 p101 = c + glm::vec3( h.x, -h.y,  h.z);
+        glm::vec3 p111 = c + glm::vec3( h.x,  h.y,  h.z);
+        glm::vec3 p011 = c + glm::vec3(-h.x,  h.y,  h.z);
+        addQuad(verts, indices, p001, p101, p111, p011, {0,0}, {1,0}, {1,1}, {0,1}, false);
+        addQuad(verts, indices, p100, p000, p010, p110, {0,0}, {1,0}, {1,1}, {0,1}, false);
+        addQuad(verts, indices, p000, p001, p011, p010, {0,0}, {1,0}, {1,1}, {0,1}, false);
+        addQuad(verts, indices, p101, p100, p110, p111, {0,0}, {1,0}, {1,1}, {0,1}, false);
+        addQuad(verts, indices, p011, p111, p110, p010, {0,0}, {1,0}, {1,1}, {0,1}, false);
+        addQuad(verts, indices, p000, p100, p101, p001, {0,0}, {1,0}, {1,1}, {0,1}, false);
+    };
+
+    // Left expedition forearm sleeve + gripping glove
+    addTubeSegment(verts, indices, {-0.12f, -0.28f, 0.22f}, {-0.02f, -0.05f, 0.04f}, 0.050f, 8);
+    addPart({-0.01f, -0.03f, 0.01f}, {0.046f, 0.040f, 0.048f});
+
+    // Rugged expedition satellite GPS / Compass chassis + top quad-helix GPS antenna + screen bezel
+    addPart({0.0f, 0.045f, -0.02f}, {0.038f, 0.068f, 0.018f});
+    addTubeSegment(verts, indices, {0.024f, 0.110f, -0.022f}, {0.024f, 0.168f, -0.026f}, 0.0085f, 6);
+    addPart({0.0f, 0.062f, -0.001f}, {0.028f, 0.034f, 0.004f}); // Illuminated display inset
+
+    computeFlatNormals(verts, indices);
+    Mesh m;
+    m.upload(ctx, verts, indices);
+    return m;
+}
+
+Mesh Mesh::createFirstPersonO2Mask(const VulkanContext& ctx) {
+    std::vector<MeshVertex> verts;
+    std::vector<uint32_t> indices;
+
+    // Lower-frame high-altitude oxygen mask rim + twin silicone cheek straps + corrugated regulator hose
+    constexpr int kArc = 12;
+    for (int i = 0; i < kArc; ++i) {
+        float t0 = -1.15f + (static_cast<float>(i) / kArc) * 2.30f;
+        float t1 = -1.15f + (static_cast<float>(i + 1) / kArc) * 2.30f;
+        glm::vec3 a(std::sin(t0) * 0.115f, -0.095f - std::abs(t0) * 0.018f, -0.155f + (1.0f - std::cos(t0)) * 0.05f);
+        glm::vec3 b(std::sin(t1) * 0.115f, -0.095f - std::abs(t1) * 0.018f, -0.155f + (1.0f - std::cos(t1)) * 0.05f);
+        addTubeSegment(verts, indices, a, b, 0.022f, 7);
+    }
+    // Central regulator valve + downward breathing hose curving toward chest pack
+    addTubeSegment(verts, indices, {0.0f, -0.105f, -0.165f}, {0.0f, -0.145f, -0.195f}, 0.026f, 8);
+    addTubeSegment(verts, indices, {0.0f, -0.145f, -0.195f}, {0.055f, -0.24f, -0.15f}, 0.018f, 7);
+
+    computeFlatNormals(verts, indices);
+    Mesh m;
+    m.upload(ctx, verts, indices);
+    return m;
+}
+
+Mesh Mesh::createFirstPersonTelescopeTube(const VulkanContext& ctx) {
+    std::vector<MeshVertex> verts;
+    std::vector<uint32_t> indices;
+    // Telescoping anodized refractor tube + brass focus ring + front sunshade hood
+    addTubeSegment(verts, indices, {0.0f, 0.0f,  0.14f}, {0.0f, 0.0f, -0.22f}, 0.032f, 12);
+    addTubeSegment(verts, indices, {0.0f, 0.0f, -0.22f}, {0.0f, 0.0f, -0.34f}, 0.042f, 12);
+    addTubeSegment(verts, indices, {0.0f, 0.0f,  0.00f}, {0.0f, 0.0f, -0.04f}, 0.037f, 12);
+    computeFlatNormals(verts, indices);
+    Mesh m;
+    m.upload(ctx, verts, indices);
+    return m;
+}
+
 } // namespace rfe

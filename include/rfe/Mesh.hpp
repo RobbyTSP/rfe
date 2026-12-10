@@ -57,6 +57,11 @@ public:
     // RFE 0.9.1: 3D Alpine Rescue Helicopter (H125/AS350 B3) body + spinning 3-blade rotor
     static Mesh createRescueHelicopterBody(const VulkanContext& ctx);
     static Mesh createHelicopterRotor(const VulkanContext& ctx);
+    // RFE 0.9.2: First-person hands & alpine equipment (Ice Axe, Handheld GPS/Compass, High-Altitude O2 Mask, Telescope)
+    static Mesh createFirstPersonIceAxe(const VulkanContext& ctx);
+    static Mesh createFirstPersonGpsCompass(const VulkanContext& ctx);
+    static Mesh createFirstPersonO2Mask(const VulkanContext& ctx);
+    static Mesh createFirstPersonTelescopeTube(const VulkanContext& ctx);
 
 private:
     Buffer vbo_;
