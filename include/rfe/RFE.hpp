@@ -1,7 +1,26 @@
 #pragma once
 
+// ============================================================================
+// RFE (Rocolly Foxy Engine) — Public Umbrella Header (Beta 0.8.9 API Freeze)
+// ============================================================================
 #define RFE_ENGINE_NAME    "Rocolly Foxy Engine"
-#define RFE_VERSION_STRING "0.8.8-beta"
+#define RFE_VERSION_STRING "0.8.9-beta"
+#define RFE_API_LEVEL      809u
+
+#ifndef RFE_VERSION_MAJOR
+#define RFE_VERSION_MAJOR 0
+#endif
+#ifndef RFE_VERSION_MINOR
+#define RFE_VERSION_MINOR 8
+#endif
+#ifndef RFE_VERSION_PATCH
+#define RFE_VERSION_PATCH 9
+#endif
+
+#define RFE_VERSION_CHECK(maj, min, pat) \
+    ((RFE_VERSION_MAJOR > (maj)) || \
+     (RFE_VERSION_MAJOR == (maj) && RFE_VERSION_MINOR > (min)) || \
+     (RFE_VERSION_MAJOR == (maj) && RFE_VERSION_MINOR == (min) && RFE_VERSION_PATCH >= (pat)))
 
 #include "rfe/Logger.hpp"
 #include "rfe/Window.hpp"
@@ -23,3 +42,11 @@
 #include "rfe/DebugUI.hpp"
 #include "rfe/Gamepad.hpp"
 #include "rfe/Config.hpp"
+
+namespace rfe {
+
+inline constexpr const char* engineName() noexcept { return RFE_ENGINE_NAME; }
+inline constexpr const char* engineVersionString() noexcept { return RFE_VERSION_STRING; }
+inline constexpr uint32_t engineApiLevel() noexcept { return RFE_API_LEVEL; }
+
+} // namespace rfe

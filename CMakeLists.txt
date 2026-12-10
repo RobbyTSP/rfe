@@ -1,5 +1,8 @@
 cmake_minimum_required(VERSION 3.20)
-project(RocollyFoxyEngine VERSION 0.8.8 LANGUAGES CXX)
+project(RocollyFoxyEngine VERSION 0.8.9 LANGUAGES CXX)
+
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -17,6 +20,8 @@ pkg_check_modules(STB REQUIRED stb)
 find_program(SLANGC_EXECUTABLE slangc REQUIRED)
 
 set(RFE_SHADER_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/shaders CACHE INTERNAL "RFE Slang module directory")
+set(RFE_INSTALL_SHADERDIR "${CMAKE_INSTALL_DATADIR}/rfe/shaders")
+set(RFE_INSTALL_CMAKEDIR "${CMAKE_INSTALL_LIBDIR}/cmake/RFE")
 
 # Reusable CMake helper for any game using RFE to compile .slang -> SPIR-V
 function(rfe_compile_slang_shaders TARGET_NAME OUT_DIR)
@@ -62,10 +67,13 @@ add_library(rfe_engine STATIC
     src/Config.cpp
 )
 add_library(rfe::engine ALIAS rfe_engine)
+add_library(RFE::rfe_engine ALIAS rfe_engine)
+
+target_compile_features(rfe_engine PUBLIC cxx_std_20)
 
 target_include_directories(rfe_engine PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-    $<INSTALL_INTERFACE:include>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
     ${X11_INCLUDE_DIRS}
     ${XI_INCLUDE_DIRS}
     ${OPENAL_INCLUDE_DIRS}
@@ -79,9 +87,10 @@ target_compile_definitions(rfe_engine PUBLIC
     GLM_FORCE_DEPTH_ZERO_TO_ONE
     RFE_VERSION_MAJOR=0
     RFE_VERSION_MINOR=8
-    RFE_VERSION_PATCH=8
+    RFE_VERSION_PATCH=9
     RFE_SLANGC_PATH="${SLANGC_EXECUTABLE}"
-    RFE_ENGINE_SHADER_DIR="${RFE_SHADER_INCLUDE_DIR}"
+    $<BUILD_INTERFACE:RFE_ENGINE_SHADER_DIR="${RFE_SHADER_INCLUDE_DIR}">
+    $<INSTALL_INTERFACE:RFE_ENGINE_SHADER_DIR="${CMAKE_INSTALL_FULL_DATADIR}/rfe/shaders">
 )
 
 target_link_libraries(rfe_engine PUBLIC
@@ -94,3 +103,47 @@ target_link_libraries(rfe_engine PUBLIC
 )
 
 target_compile_options(rfe_engine PRIVATE -O3 -Wall -Wextra -Wno-unused-parameter)
+
+# ============================================================================
+# RFE Beta 0.8.9: CMake find_package(RFE) Install & Export Packaging
+# ============================================================================
+configure_package_config_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/cmake/RFEConfig.cmake.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/RFEConfig.cmake"
+    INSTALL_DESTINATION "${RFE_INSTALL_CMAKEDIR}"
+    PATH_VARS RFE_INSTALL_SHADERDIR
+)
+
+write_basic_package_version_file(
+    "${CMAKE_CURRENT_BINARY_DIR}/RFEConfigVersion.cmake"
+    VERSION ${PROJECT_VERSION}
+    COMPATIBILITY SameMinorVersion
+)
+
+install(TARGETS rfe_engine
+    EXPORT RFETargets
+    ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+    LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+    RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
+)
+
+install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/include/rfe"
+    DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
+)
+
+install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/shaders/"
+    DESTINATION "${RFE_INSTALL_SHADERDIR}"
+    FILES_MATCHING PATTERN "*.slang"
+)
+
+install(EXPORT RFETargets
+    FILE RFETargets.cmake
+    NAMESPACE RFE::
+    DESTINATION "${RFE_INSTALL_CMAKEDIR}"
+)
+
+install(FILES
+    "${CMAKE_CURRENT_BINARY_DIR}/RFEConfig.cmake"
+    "${CMAKE_CURRENT_BINARY_DIR}/RFEConfigVersion.cmake"
+    DESTINATION "${RFE_INSTALL_CMAKEDIR}"
+)

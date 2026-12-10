@@ -1,0 +1,46 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(RFE_X11 REQUIRED x11)
+pkg_check_modules(RFE_XI REQUIRED xi)
+pkg_check_modules(RFE_OPENAL REQUIRED openal)
+pkg_check_modules(RFE_VULKAN REQUIRED vulkan)
+pkg_check_modules(RFE_GLM REQUIRED glm)
+pkg_check_modules(RFE_STB REQUIRED stb)
+
+find_program(SLANGC_EXECUTABLE slangc REQUIRED)
+
+set_and_check(RFE_SHADER_INCLUDE_DIR "@PACKAGE_RFE_INSTALL_SHADERDIR@")
+
+include("${CMAKE_CURRENT_LIST_DIR}/RFETargets.cmake")
+
+# Convenience alias so consumer projects can link either RFE::rfe_engine or rfe::engine
+if(TARGET RFE::rfe_engine AND NOT TARGET rfe::engine)
+    add_library(rfe::engine ALIAS RFE::rfe_engine)
+endif()
+
+# Reusable CMake helper for external games using find_package(RFE) to compile .slang -> SPIR-V
+if(NOT COMMAND rfe_compile_slang_shaders)
+    function(rfe_compile_slang_shaders TARGET_NAME OUT_DIR)
+        file(MAKE_DIRECTORY ${OUT_DIR})
+        set(SPV_LIST "")
+        foreach(SLANG_FILE ${ARGN})
+            get_filename_component(SHADER_NAME ${SLANG_FILE} NAME_WE)
+            set(OUT_VERT ${OUT_DIR}/${SHADER_NAME}_vert.spv)
+            set(OUT_FRAG ${OUT_DIR}/${SHADER_NAME}_frag.spv)
+            add_custom_command(
+                OUTPUT ${OUT_VERT} ${OUT_FRAG}
+                COMMAND ${SLANGC_EXECUTABLE} ${SLANG_FILE} -I ${RFE_SHADER_INCLUDE_DIR} -target spirv -entry vertMain -o ${OUT_VERT}
+                COMMAND ${SLANGC_EXECUTABLE} ${SLANG_FILE} -I ${RFE_SHADER_INCLUDE_DIR} -target spirv -entry fragMain -o ${OUT_FRAG}
+                DEPENDS ${SLANG_FILE}
+                COMMENT "[RFE Slang] ${SHADER_NAME}.slang -> SPIR-V"
+                VERBATIM
+            )
+            list(APPEND SPV_LIST ${OUT_VERT} ${OUT_FRAG})
+        endforeach()
+        add_custom_target(${TARGET_NAME} ALL DEPENDS ${SPV_LIST})
+    endfunction()
+endif()
+
+check_required_components(RFE)
