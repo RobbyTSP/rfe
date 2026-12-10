@@ -295,8 +295,32 @@ bool VulkanContext::pickPhysicalDevice() {
     std::vector<VkPhysicalDevice> devs(count);
     vkEnumeratePhysicalDevices(instance_, &count, devs.data());
 
+    // RFE 0.9.7: Optional GPU selection override (RFE_GPU_INDEX=N / RFE_PREFER_INTEGRATED=1) for Optimus/Hybrid laptops
+    int forcedGpuIdx = -1;
+    if (const char* envIdx = std::getenv("RFE_GPU_INDEX")) {
+        forcedGpuIdx = std::atoi(envIdx);
+    }
+    bool preferIntegrated = false;
+    if (const char* envInt = std::getenv("RFE_PREFER_INTEGRATED")) {
+        preferIntegrated = (envInt[0] == '1');
+    }
+
+    auto hasDeviceExt = [](VkPhysicalDevice dev, const char* extName) -> bool {
+        uint32_t cnt = 0;
+        vkEnumerateDeviceExtensionProperties(dev, nullptr, &cnt, nullptr);
+        std::vector<VkExtensionProperties> exts(cnt);
+        vkEnumerateDeviceExtensionProperties(dev, nullptr, &cnt, exts.data());
+        for (const auto& e : exts) {
+            if (std::strcmp(e.extensionName, extName) == 0) return true;
+        }
+        return false;
+    };
+
     int bestScore = -1;
-    for (auto dev : devs) {
+    for (uint32_t di = 0; di < count; ++di) {
+        VkPhysicalDevice dev = devs[di];
+        if (!hasDeviceExt(dev, VK_KHR_SWAPCHAIN_EXTENSION_NAME)) continue;
+
         uint32_t qCount = 0;
         vkGetPhysicalDeviceQueueFamilyProperties(dev, &qCount, nullptr);
         std::vector<VkQueueFamilyProperties> qProps(qCount);
@@ -304,16 +328,26 @@ bool VulkanContext::pickPhysicalDevice() {
 
         int gFam = -1, pFam = -1;
         for (uint32_t i = 0; i < qCount; ++i) {
-            if (qProps[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) gFam = i;
+            if (qProps[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) gFam = static_cast<int>(i);
             VkBool32 present = VK_FALSE;
             vkGetPhysicalDeviceSurfaceSupportKHR(dev, i, surface_, &present);
-            if (present) pFam = i;
+            if (present) pFam = static_cast<int>(i);
         }
         if (gFam < 0 || pFam < 0) continue;
 
-        VkPhysicalDeviceProperties props;
+        VkPhysicalDeviceProperties props{};
         vkGetPhysicalDeviceProperties(dev, &props);
-        int score = (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) ? 1000 : 100;
+        int score = 10;
+        if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) {
+            score = preferIntegrated ? 300 : 1000;
+        } else if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) {
+            score = preferIntegrated ? 1000 : 500;
+        } else if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU) {
+            score = 200;
+        }
+        if (forcedGpuIdx >= 0 && static_cast<int>(di) == forcedGpuIdx) {
+            score = 100000;
+        }
         if (score > bestScore) {
             bestScore = score;
             physDevice_ = dev;
@@ -327,10 +361,95 @@ bool VulkanContext::pickPhysicalDevice() {
         return false;
     }
 
-    VkPhysicalDeviceProperties props;
+    VkPhysicalDeviceProperties props{};
     vkGetPhysicalDeviceProperties(physDevice_, &props);
     deviceApiVersion_ = props.apiVersion;
     timestampPeriodNs_ = props.limits.timestampPeriod;
+
+    // RFE 0.9.7: Populate Cross-GPU Driver Info (NVIDIA / AMD RADV / Intel ANV / Mesa Software)
+    gpuInfo_ = {};
+    gpuInfo_.deviceName = props.deviceName;
+    gpuInfo_.vendorId = props.vendorID;
+    gpuInfo_.apiMajor = VK_API_VERSION_MAJOR(props.apiVersion);
+    gpuInfo_.apiMinor = VK_API_VERSION_MINOR(props.apiVersion);
+    gpuInfo_.isDiscrete = (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU);
+    gpuInfo_.maxAnisotropy = props.limits.maxSamplerAnisotropy;
+    gpuInfo_.supportsMemoryBudget = hasDeviceExt(physDevice_, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+
+    if (props.vendorID == 0x10DEu) {
+        gpuInfo_.vendor = GpuVendor::Nvidia;
+        gpuInfo_.vendorTag = "NVIDIA";
+    } else if (props.vendorID == 0x1002u) {
+        gpuInfo_.vendor = GpuVendor::Amd;
+        gpuInfo_.vendorTag = "AMD";
+    } else if (props.vendorID == 0x8086u) {
+        gpuInfo_.vendor = GpuVendor::Intel;
+        gpuInfo_.vendorTag = "INTEL";
+    } else if (props.vendorID == 0x10005u || props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) {
+        gpuInfo_.vendor = GpuVendor::MesaSoftware;
+        gpuInfo_.vendorTag = "MESA-SW";
+    } else {
+        gpuInfo_.vendor = GpuVendor::Unknown;
+        gpuInfo_.vendorTag = "GPU";
+    }
+
+    if (deviceApiVersion_ >= VK_API_VERSION_1_2) {
+        VkPhysicalDeviceDriverProperties drvProps{};
+        drvProps.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES;
+        VkPhysicalDeviceProperties2 props2{};
+        props2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+        props2.pNext = &drvProps;
+        vkGetPhysicalDeviceProperties2(physDevice_, &props2);
+        gpuInfo_.driverName = drvProps.driverName;
+        gpuInfo_.driverInfo = drvProps.driverInfo;
+        if (drvProps.driverID == VK_DRIVER_ID_MESA_RADV) gpuInfo_.vendorTag = "AMD-RADV";
+        else if (drvProps.driverID == VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA) gpuInfo_.vendorTag = "INTEL-ANV";
+        else if (drvProps.driverID == VK_DRIVER_ID_NVIDIA_PROPRIETARY) gpuInfo_.vendorTag = "NVIDIA";
+        else if (drvProps.driverID == VK_DRIVER_ID_MESA_LLVMPIPE) {
+            gpuInfo_.vendor = GpuVendor::MesaSoftware;
+            gpuInfo_.vendorTag = "LAVAPIPE";
+        }
+    }
+
+    // RFE 0.9.7: Dynamic Cross-GPU Format Negotiation (Depth, HDR RGBA16F & RGBA8 Linear Blit)
+    depthFormat_ = VK_FORMAT_D32_SFLOAT;
+    const VkFormat depthCandidates[] = {VK_FORMAT_D32_SFLOAT, VK_FORMAT_D32_SFLOAT_S8_UINT, VK_FORMAT_D24_UNORM_S8_UINT};
+    for (VkFormat df : depthCandidates) {
+        VkFormatProperties fp{};
+        vkGetPhysicalDeviceFormatProperties(physDevice_, df, &fp);
+        if (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) {
+            depthFormat_ = df;
+            break;
+        }
+    }
+
+    hdrFormat_ = VK_FORMAT_R16G16B16A16_SFLOAT;
+    const VkFormat hdrCandidates[] = {
+        VK_FORMAT_R16G16B16A16_SFLOAT,
+        VK_FORMAT_B10G11R11_UFLOAT_PACK32,
+        VK_FORMAT_R8G8B8A8_UNORM
+    };
+    const VkFormatFeatureFlags hdrReq = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT
+                                      | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT
+                                      | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+    for (VkFormat hf : hdrCandidates) {
+        VkFormatProperties fp{};
+        vkGetPhysicalDeviceFormatProperties(physDevice_, hf, &fp);
+        if ((fp.optimalTilingFeatures & hdrReq) == hdrReq) {
+            hdrFormat_ = hf;
+            break;
+        }
+    }
+
+    {
+        VkFormatProperties fp{};
+        vkGetPhysicalDeviceFormatProperties(physDevice_, VK_FORMAT_R8G8B8A8_UNORM, &fp);
+        const VkFormatFeatureFlags blitReq = VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT
+                                           | VK_FORMAT_FEATURE_BLIT_SRC_BIT
+                                           | VK_FORMAT_FEATURE_BLIT_DST_BIT;
+        gpuInfo_.supportsLinearBlit = ((fp.optimalTilingFeatures & blitReq) == blitReq);
+    }
+
     // Verify graphics queue family supports hardware GPU timestamps
     {
         uint32_t qCount = 0;
@@ -341,8 +460,66 @@ bool VulkanContext::pickPhysicalDevice() {
                             && (qProps[graphicsFamily_].timestampValidBits > 0)
                             && (timestampPeriodNs_ > 0.0f);
     }
-    RFE_LOG("Vulkan", "GPU: %s (Driver %u, tsPeriod=%.2fns)", props.deviceName, props.driverVersion, timestampPeriodNs_);
+
+    VramBudget vb = queryVramBudget();
+    RFE_LOG("Vulkan", "GPU: %s [%s | %s] (API %u.%u, VRAM %.0f/%.0f MB %s, Tier %upx, tsPeriod=%.2fns)",
+            gpuInfo_.deviceName.c_str(), gpuInfo_.vendorTag,
+            gpuInfo_.driverName.empty() ? "Vulkan" : gpuInfo_.driverName.c_str(),
+            gpuInfo_.apiMajor, gpuInfo_.apiMinor,
+            static_cast<double>(vb.usageBytes) / (1024.0 * 1024.0),
+            static_cast<double>(vb.budgetBytes) / (1024.0 * 1024.0),
+            vb.extMemoryBudget ? "EXT_memory_budget" : "heap-est",
+            vb.recommendedTextureDim, timestampPeriodNs_);
     return true;
+}
+
+VramBudget VulkanContext::queryVramBudget() const {
+    VramBudget out{};
+    out.trackedAllocBytes = trackedVramBytes_.load(std::memory_order_relaxed);
+    if (!physDevice_) return out;
+
+    if (gpuInfo_.supportsMemoryBudget) {
+        VkPhysicalDeviceMemoryBudgetPropertiesEXT budgetProps{};
+        budgetProps.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT;
+        VkPhysicalDeviceMemoryProperties2 memProps2{};
+        memProps2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
+        memProps2.pNext = &budgetProps;
+        vkGetPhysicalDeviceMemoryProperties2(physDevice_, &memProps2);
+
+        const auto& mp = memProps2.memoryProperties;
+        for (uint32_t i = 0; i < mp.memoryHeapCount; ++i) {
+            if (mp.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
+                out.totalDeviceLocalBytes += mp.memoryHeaps[i].size;
+                out.budgetBytes += budgetProps.heapBudget[i];
+                out.usageBytes += budgetProps.heapUsage[i];
+            }
+        }
+        out.extMemoryBudget = true;
+    } else {
+        VkPhysicalDeviceMemoryProperties mp{};
+        vkGetPhysicalDeviceMemoryProperties(physDevice_, &mp);
+        for (uint32_t i = 0; i < mp.memoryHeapCount; ++i) {
+            if (mp.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
+                out.totalDeviceLocalBytes += mp.memoryHeaps[i].size;
+            }
+        }
+        out.budgetBytes = (out.totalDeviceLocalBytes * 80ULL) / 100ULL;
+        out.usageBytes = out.trackedAllocBytes;
+    }
+
+    // Recommend optimal PBR texture resolution tier based on available VRAM budget
+    constexpr uint64_t k1536MB = 1536ULL * 1024ULL * 1024ULL;
+    constexpr uint64_t k768MB  = 768ULL  * 1024ULL * 1024ULL;
+    if (gpuInfo_.vendor == GpuVendor::MesaSoftware) {
+        out.recommendedTextureDim = 1024;
+    } else if (out.budgetBytes >= k1536MB) {
+        out.recommendedTextureDim = 4096;
+    } else if (out.budgetBytes >= k768MB) {
+        out.recommendedTextureDim = 2048;
+    } else {
+        out.recommendedTextureDim = 1024;
+    }
+    return out;
 }
 
 bool VulkanContext::createLogicalDevice() {
@@ -478,6 +655,8 @@ bool VulkanContext::createLogicalDevice() {
             sync2Enabled_ = false;
         }
     }
+    gpuInfo_.supportsBC7 = bc7Supported_;
+    gpuInfo_.supportsSync2 = sync2Enabled_;
     RFE_LOG("Vulkan", "Synchronization2 (vkCmdPipelineBarrier2 / vkQueueSubmit2 / vkCmdWriteTimestamp2): %s",
             sync2Enabled_ ? "ACTIVE" : "LEGACY SYNC1");
     return true;
@@ -591,7 +770,18 @@ bool VulkanContext::createSwapchain() {
     VkPresentModeKHR chosenPresent = VK_PRESENT_MODE_FIFO_KHR;
 
     ci.preTransform = caps.currentTransform;
-    ci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    // RFE 0.9.7: Negotiate compositeAlpha cleanly for all X11 compositors (NVIDIA, AMD RADV, Intel ANV)
+    VkCompositeAlphaFlagBitsKHR chosenAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    const VkCompositeAlphaFlagBitsKHR alphaOrder[] = {
+        VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
+        VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR,
+        VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR,
+        VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR
+    };
+    for (auto a : alphaOrder) {
+        if (caps.supportedCompositeAlpha & a) { chosenAlpha = a; break; }
+    }
+    ci.compositeAlpha = chosenAlpha;
     ci.presentMode = chosenPresent;
     ci.clipped = VK_TRUE;
 
@@ -1460,6 +1650,7 @@ bool VulkanContext::createTexture2D(uint32_t w, uint32_t h, const void* rgbaData
     vkBindImageMemory(device_, outTex.image, outTex.memory, 0);
     outTex.format = VK_FORMAT_R8G8B8A8_UNORM;
     outTex.vramBytes = req.size;
+    trackedVramBytes_.fetch_add(req.size, std::memory_order_relaxed);
 
     VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     vci.image = outTex.image;
@@ -1489,8 +1680,10 @@ bool VulkanContext::createTexture2D_Mipmapped(uint32_t w, uint32_t h, const void
     outTex.width = w;
     outTex.height = h;
     uint32_t mipLevels = 1;
-    uint32_t dim = std::max(w, h);
-    while (dim > 1) { dim >>= 1; ++mipLevels; }
+    if (gpuInfo_.supportsLinearBlit) {
+        uint32_t dim = std::max(w, h);
+        while (dim > 1) { dim >>= 1; ++mipLevels; }
+    }
 
     VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ici.imageType = VK_IMAGE_TYPE_2D;
@@ -1515,6 +1708,7 @@ bool VulkanContext::createTexture2D_Mipmapped(uint32_t w, uint32_t h, const void
     vkBindImageMemory(device_, outTex.image, outTex.memory, 0);
     outTex.format = VK_FORMAT_R8G8B8A8_UNORM;
     outTex.vramBytes = req.size;
+    trackedVramBytes_.fetch_add(req.size, std::memory_order_relaxed);
 
     // Upload mip 0 via staging buffer and generate full mip chain on GPU
     VkDeviceSize bytes = static_cast<VkDeviceSize>(w) * h * 4;
@@ -1765,6 +1959,7 @@ bool VulkanContext::createTexture2D_R16(uint32_t w, uint32_t h, const uint16_t* 
     vkBindImageMemory(device_, outTex.image, outTex.memory, 0);
     outTex.format = VK_FORMAT_R8G8B8A8_UNORM;
     outTex.vramBytes = req.size;
+    trackedVramBytes_.fetch_add(req.size, std::memory_order_relaxed);
 
     VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     vci.image = outTex.image;
@@ -1863,6 +2058,11 @@ void VulkanContext::updateTexture2D(Texture2D& tex, uint32_t w, uint32_t h, cons
 }
 
 void VulkanContext::destroyTexture2D(Texture2D& tex) const {
+    if (tex.vramBytes > 0) {
+        uint64_t cur = trackedVramBytes_.load(std::memory_order_relaxed);
+        uint64_t sub = std::min(cur, static_cast<uint64_t>(tex.vramBytes));
+        trackedVramBytes_.fetch_sub(sub, std::memory_order_relaxed);
+    }
     if (tex.sampler) vkDestroySampler(device_, tex.sampler, nullptr);
     if (tex.view) vkDestroyImageView(device_, tex.view, nullptr);
     if (tex.image) vkDestroyImage(device_, tex.image, nullptr);

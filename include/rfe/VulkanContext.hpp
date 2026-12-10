@@ -48,6 +48,41 @@ struct GpuTimings {
     bool valid = false;
 };
 
+// RFE 0.9.7: Cross-GPU Vendor/Driver Detection & Real-Time VRAM Budget (NVIDIA, AMD RADV, Intel ANV)
+enum class GpuVendor : uint8_t {
+    Unknown = 0,
+    Nvidia = 1,
+    Amd = 2,
+    Intel = 3,
+    MesaSoftware = 4
+};
+
+struct GpuInfo {
+    std::string deviceName;
+    std::string driverName;
+    std::string driverInfo;
+    GpuVendor vendor = GpuVendor::Unknown;
+    const char* vendorTag = "GPU";
+    uint32_t vendorId = 0;
+    uint32_t apiMajor = 1;
+    uint32_t apiMinor = 0;
+    bool isDiscrete = false;
+    float maxAnisotropy = 1.0f;
+    bool supportsMemoryBudget = false;
+    bool supportsLinearBlit = true;
+    bool supportsBC7 = false;
+    bool supportsSync2 = false;
+};
+
+struct VramBudget {
+    uint64_t totalDeviceLocalBytes = 0;
+    uint64_t budgetBytes = 0;
+    uint64_t usageBytes = 0;
+    uint64_t trackedAllocBytes = 0;
+    uint32_t recommendedTextureDim = 4096; // 4096 (high VRAM), 2048 (mid/iGPU), 1024 (tight budget)
+    bool extMemoryBudget = false;
+};
+
 class VulkanContext {
 public:
     static constexpr int kMaxFramesInFlight = 2;
@@ -66,6 +101,10 @@ public:
     bool sync2Enabled() const { return sync2Enabled_; }
     uint32_t validationErrorCount() const { return validationErrors_.load(std::memory_order_relaxed); }
     uint32_t validationWarningCount() const { return validationWarnings_.load(std::memory_order_relaxed); }
+
+    // RFE 0.9.7: Cross-GPU Driver Info & Live VRAM Budget (VK_EXT_memory_budget + fallback tracking)
+    const GpuInfo& gpuInfo() const { return gpuInfo_; }
+    VramBudget queryVramBudget() const;
 
     void handleResize();
     bool beginFrame(uint32_t& outImageIndex, VkCommandBuffer& outCmd);
@@ -199,6 +238,8 @@ private:
     PFN_vkCmdWriteTimestamp2 pfnCmdWriteTimestamp2_ = nullptr;
     mutable std::atomic<uint32_t> validationErrors_{0};
     mutable std::atomic<uint32_t> validationWarnings_{0};
+    mutable std::atomic<uint64_t> trackedVramBytes_{0};
+    GpuInfo gpuInfo_{};
     std::string pendingScreenshotPath_;
     bool pendingScreenshot4K_ = true;
     bool lastScreenshotOk_ = false;

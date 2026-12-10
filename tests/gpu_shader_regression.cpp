@@ -192,7 +192,7 @@ int main(int argc, char** argv) {
     }
 
     std::cout << "====================================================================\n";
-    std::cout << "  RFE Beta 0.9.6 - Headless GPU Shader Regression & Benchmark Suite\n";
+    std::cout << "  RFE Beta 0.9.7 - Headless GPU Shader Regression & Benchmark Suite\n";
     std::cout << "====================================================================\n";
 
     // 1. Headless Vulkan Instance with VK_LAYER_KHRONOS_validation + Synchronization Validation
@@ -311,8 +311,31 @@ int main(int argc, char** argv) {
     VkPhysicalDeviceProperties gpuProps{};
     vkGetPhysicalDeviceProperties(physDev, &gpuProps);
     float tsPeriodNs = gpuProps.limits.timestampPeriod;
+    VkPhysicalDeviceDriverProperties drvProps{};
+    drvProps.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES;
+    VkPhysicalDeviceProperties2 props2{};
+    props2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+    props2.pNext = &drvProps;
+    if (gpuProps.apiVersion >= VK_API_VERSION_1_2) {
+        vkGetPhysicalDeviceProperties2(physDev, &props2);
+    }
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT budgetProps{};
+    budgetProps.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT;
+    VkPhysicalDeviceMemoryProperties2 memProps2{};
+    memProps2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
+    memProps2.pNext = &budgetProps;
+    vkGetPhysicalDeviceMemoryProperties2(physDev, &memProps2);
+    uint64_t vramBudgetMb = 0, vramUsageMb = 0;
+    for (uint32_t hi = 0; hi < memProps2.memoryProperties.memoryHeapCount; ++hi) {
+        if (memProps2.memoryProperties.memoryHeaps[hi].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
+            vramBudgetMb += budgetProps.heapBudget[hi] / (1024ULL * 1024ULL);
+            vramUsageMb  += budgetProps.heapUsage[hi]  / (1024ULL * 1024ULL);
+        }
+    }
     std::cout << "[GPU] " << gpuProps.deviceName
+              << " [" << (drvProps.driverName[0] ? drvProps.driverName : "Vulkan") << "]"
               << " | API " << VK_API_VERSION_MAJOR(gpuProps.apiVersion) << "." << VK_API_VERSION_MINOR(gpuProps.apiVersion)
+              << " | VRAM " << vramUsageMb << "/" << vramBudgetMb << " MB"
               << " | Validation=" << (validationActive ? "ON (SyncVal)" : "OFF") << "\n";
 
     // Enable Vulkan 1.1 shaderDrawParameters + Vulkan 1.3 Synchronization2

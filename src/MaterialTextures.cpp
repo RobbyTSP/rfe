@@ -374,6 +374,13 @@ bool MaterialTextures::init(const VulkanContext& vk, uint32_t resolution) {
 
 bool MaterialTextures::initAsync(const VulkanContext& vk, AssetStreamer& streamer, uint32_t resolution) {
     if (resolution < 2) return false;
+    // RFE 0.9.7: Automatically adapt PBR texture tier to live Cross-GPU VRAM budget (4K / 2K / 1K)
+    const VramBudget vb = vk.queryVramBudget();
+    if (vb.recommendedTextureDim > 0 && resolution > vb.recommendedTextureDim) {
+        RFE_LOG("MaterialTextures", "VRAM budget (%.0f MB) -> adapting PBR tier %upx -> %upx",
+                static_cast<double>(vb.budgetBytes) / (1024.0 * 1024.0), resolution, vb.recommendedTextureDim);
+        resolution = vb.recommendedTextureDim;
+    }
     resolution_ = resolution;
     bc7Active_ = vk.supportsBC7();
     streamedCount_ = 0;
