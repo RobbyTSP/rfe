@@ -2,6 +2,7 @@
 #include <vulkan/vulkan.h>
 #include "rfe/Window.hpp"
 #include "rfe/TextureCodec.hpp"
+#include <atomic>
 #include <vector>
 #include <string>
 #include <cstdint>
@@ -57,8 +58,14 @@ public:
     VulkanContext(const VulkanContext&) = delete;
     VulkanContext& operator=(const VulkanContext&) = delete;
 
-    bool init(Window& window);
+    bool init(Window& window, bool enableValidation = false);
     void shutdown();
+
+    // RFE 0.9.5: Vulkan Validation Layer & Synchronization2 status/counters
+    bool validationEnabled() const { return validationEnabled_; }
+    bool sync2Enabled() const { return sync2Enabled_; }
+    uint32_t validationErrorCount() const { return validationErrors_.load(std::memory_order_relaxed); }
+    uint32_t validationWarningCount() const { return validationWarnings_.load(std::memory_order_relaxed); }
 
     void handleResize();
     bool beginFrame(uint32_t& outImageIndex, VkCommandBuffer& outCmd);
@@ -183,6 +190,15 @@ private:
     bool framebufferResized_ = false;
     bool bc7Supported_ = false;
     bool swapTransferSrc_ = false;
+    bool validationEnabled_ = false;
+    bool sync2Enabled_ = false;
+    uint32_t deviceApiVersion_ = VK_API_VERSION_1_0;
+    VkDebugUtilsMessengerEXT debugMessenger_ = VK_NULL_HANDLE;
+    PFN_vkCmdPipelineBarrier2 pfnCmdPipelineBarrier2_ = nullptr;
+    PFN_vkQueueSubmit2 pfnQueueSubmit2_ = nullptr;
+    PFN_vkCmdWriteTimestamp2 pfnCmdWriteTimestamp2_ = nullptr;
+    mutable std::atomic<uint32_t> validationErrors_{0};
+    mutable std::atomic<uint32_t> validationWarnings_{0};
     std::string pendingScreenshotPath_;
     bool pendingScreenshot4K_ = true;
     bool lastScreenshotOk_ = false;
@@ -196,9 +212,16 @@ private:
     bool timestampsSupported_ = false;
     GpuTimings gpuTimings_{};
 
-    bool createInstance();
+    bool createInstance(bool requestValidation);
     bool pickPhysicalDevice();
     bool createLogicalDevice();
+    void cmdImageBarrier(VkCommandBuffer cmd, VkImage image,
+                         VkImageLayout oldLayout, VkImageLayout newLayout,
+                         VkPipelineStageFlags2 srcStage, VkAccessFlags2 srcAccess,
+                         VkPipelineStageFlags2 dstStage, VkAccessFlags2 dstAccess,
+                         uint32_t baseMip = 0, uint32_t mipCount = 1) const;
+    void cmdWriteTimestamp(VkCommandBuffer cmd, VkPipelineStageFlags2 stage,
+                           VkQueryPool pool, uint32_t query) const;
     bool createSwapchain();
     bool createDepthResources();
     bool createHdrResources();

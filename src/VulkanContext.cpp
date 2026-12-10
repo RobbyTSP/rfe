@@ -9,6 +9,7 @@
 #include <set>
 #include <cstring>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 
 #if defined(__GNUC__) || defined(__clang__)
@@ -27,13 +28,70 @@
 
 namespace rfe {
 
+namespace {
+VKAPI_ATTR VkBool32 VKAPI_CALL rfeDebugMessengerCallback(
+    VkDebugUtilsMessageSeverityFlagBitsEXT severity,
+    VkDebugUtilsMessageTypeFlagsEXT type,
+    const VkDebugUtilsMessengerCallbackDataEXT* cbData,
+    void* userData)
+{
+    (void)type;
+    auto* counters = static_cast<std::pair<std::atomic<uint32_t>*, std::atomic<uint32_t>*>*>(userData);
+    const char* msg = (cbData && cbData->pMessage) ? cbData->pMessage : "(null)";
+    const char* idName = (cbData && cbData->pMessageIdName) ? cbData->pMessageIdName : "VULKAN";
+
+    if (severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) {
+        if (counters && counters->first) counters->first->fetch_add(1, std::memory_order_relaxed);
+        RFE_LOG("VkValidation", "[ERROR] [%s] %s", idName, msg);
+        std::cerr << "[VkValidation ERROR] [" << idName << "] " << msg << "\n";
+    } else if (severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT) {
+        if (counters && counters->second) counters->second->fetch_add(1, std::memory_order_relaxed);
+        RFE_LOG("VkValidation", "[WARNING] [%s] %s", idName, msg);
+        std::cerr << "[VkValidation WARNING] [" << idName << "] " << msg << "\n";
+    }
+    return VK_FALSE;
+}
+
+// Persistent counter pair storage for debug messenger callback lifetime
+std::pair<std::atomic<uint32_t>*, std::atomic<uint32_t>*> gValidationCounters{nullptr, nullptr};
+
+VkPipelineStageFlags toLegacyStage(VkPipelineStageFlags2 s) {
+    VkPipelineStageFlags out = 0;
+    if (s & VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT)              out |= VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+    if (s & VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT)           out |= VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
+    if (s & VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT)            out |= VK_PIPELINE_STAGE_VERTEX_SHADER_BIT;
+    if (s & VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT)          out |= VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+    if (s & VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT)  out |= VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    if (s & VK_PIPELINE_STAGE_2_TRANSFER_BIT)                 out |= VK_PIPELINE_STAGE_TRANSFER_BIT;
+    if (s & VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT)             out |= VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    if (out == 0) out = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+    return out;
+}
+
+VkAccessFlags toLegacyAccess(VkAccessFlags2 a) {
+    VkAccessFlags out = 0;
+    if (a & VK_ACCESS_2_SHADER_READ_BIT)                 out |= VK_ACCESS_SHADER_READ_BIT;
+    if (a & VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT)      out |= VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    if (a & VK_ACCESS_2_TRANSFER_READ_BIT)               out |= VK_ACCESS_TRANSFER_READ_BIT;
+    if (a & VK_ACCESS_2_TRANSFER_WRITE_BIT)              out |= VK_ACCESS_TRANSFER_WRITE_BIT;
+    if (a & VK_ACCESS_2_MEMORY_READ_BIT)                 out |= VK_ACCESS_MEMORY_READ_BIT;
+    return out;
+}
+} // namespace
+
 VulkanContext::~VulkanContext() {
     shutdown();
 }
 
-bool VulkanContext::init(Window& window) {
+bool VulkanContext::init(Window& window, bool enableValidation) {
     window_ = &window;
-    if (!createInstance()) return false;
+    const char* envVal = std::getenv("RFE_VULKAN_VALIDATION");
+    bool reqValidation = enableValidation || (envVal && envVal[0] == '1');
+    validationErrors_.store(0, std::memory_order_relaxed);
+    validationWarnings_.store(0, std::memory_order_relaxed);
+    gValidationCounters = {&validationErrors_, &validationWarnings_};
+
+    if (!createInstance(reqValidation)) return false;
 
     VkXlibSurfaceCreateInfoKHR sci{};
     sci.sType = VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR;
@@ -56,9 +114,10 @@ bool VulkanContext::init(Window& window) {
     if (!createSyncObjects()) return false;
     if (!createDescriptorPool()) return false;
 
-    RFE_LOG("RFE", "Vulkan initialized (%ux%u, HDR RGBA16F + Bloom %ux%u, swapImages=%zu, GPU Timestamps=%s)",
+    RFE_LOG("RFE", "Vulkan initialized (%ux%u, HDR RGBA16F + Bloom %ux%u, swapImages=%zu, GPU Timestamps=%s, Sync2=%s, Validation=%s)",
             swapExtent_.width, swapExtent_.height, bloomExtent_.width, bloomExtent_.height,
-            swapImages_.size(), timestampsSupported_ ? "ON" : "OFF");
+            swapImages_.size(), timestampsSupported_ ? "ON" : "OFF",
+            sync2Enabled_ ? "ON" : "OFF", validationEnabled_ ? "ON" : "OFF");
     return true;
 }
 
@@ -67,7 +126,7 @@ void VulkanContext::shutdown() {
         vkDeviceWaitIdle(device_);
         cleanupSwapchain();
 
-        if (descriptorPool_) vkDestroyDescriptorPool(device_, descriptorPool_, nullptr);
+        if (descriptorPool_) { vkDestroyDescriptorPool(device_, descriptorPool_, nullptr); descriptorPool_ = VK_NULL_HANDLE; }
         for (int i = 0; i < kMaxFramesInFlight; ++i) {
             if (timestampPools_[i]) {
                 vkDestroyQueryPool(device_, timestampPools_[i], nullptr);
@@ -76,11 +135,13 @@ void VulkanContext::shutdown() {
             if (i < (int)imageAvailSems_.size() && imageAvailSems_[i]) vkDestroySemaphore(device_, imageAvailSems_[i], nullptr);
             if (i < (int)inFlightFences_.size() && inFlightFences_[i]) vkDestroyFence(device_, inFlightFences_[i], nullptr);
         }
-        if (commandPool_) vkDestroyCommandPool(device_, commandPool_, nullptr);
-        if (hdrSampler_) vkDestroySampler(device_, hdrSampler_, nullptr);
-        if (bloomRenderPass_) vkDestroyRenderPass(device_, bloomRenderPass_, nullptr);
-        if (hdrRenderPass_) vkDestroyRenderPass(device_, hdrRenderPass_, nullptr);
-        if (renderPass_) vkDestroyRenderPass(device_, renderPass_, nullptr);
+        imageAvailSems_.clear();
+        inFlightFences_.clear();
+        if (commandPool_) { vkDestroyCommandPool(device_, commandPool_, nullptr); commandPool_ = VK_NULL_HANDLE; }
+        if (hdrSampler_) { vkDestroySampler(device_, hdrSampler_, nullptr); hdrSampler_ = VK_NULL_HANDLE; }
+        if (bloomRenderPass_) { vkDestroyRenderPass(device_, bloomRenderPass_, nullptr); bloomRenderPass_ = VK_NULL_HANDLE; }
+        if (hdrRenderPass_) { vkDestroyRenderPass(device_, hdrRenderPass_, nullptr); hdrRenderPass_ = VK_NULL_HANDLE; }
+        if (renderPass_) { vkDestroyRenderPass(device_, renderPass_, nullptr); renderPass_ = VK_NULL_HANDLE; }
         vkDestroyDevice(device_, nullptr);
         device_ = VK_NULL_HANDLE;
     }
@@ -88,10 +149,28 @@ void VulkanContext::shutdown() {
         vkDestroySurfaceKHR(instance_, surface_, nullptr);
         surface_ = VK_NULL_HANDLE;
     }
+    if (debugMessenger_ != VK_NULL_HANDLE && instance_ != VK_NULL_HANDLE) {
+        auto pfnDestroy = reinterpret_cast<PFN_vkDestroyDebugUtilsMessengerEXT>(
+            vkGetInstanceProcAddr(instance_, "vkDestroyDebugUtilsMessengerEXT"));
+        if (pfnDestroy) {
+            pfnDestroy(instance_, debugMessenger_, nullptr);
+        }
+        debugMessenger_ = VK_NULL_HANDLE;
+    }
     if (instance_ != VK_NULL_HANDLE) {
+        if (validationEnabled_) {
+            RFE_LOG("VkValidation", "Final Summary: %u error(s), %u warning(s)",
+                    validationErrors_.load(std::memory_order_relaxed),
+                    validationWarnings_.load(std::memory_order_relaxed));
+        }
         vkDestroyInstance(instance_, nullptr);
         instance_ = VK_NULL_HANDLE;
     }
+    validationEnabled_ = false;
+    sync2Enabled_ = false;
+    pfnCmdPipelineBarrier2_ = nullptr;
+    pfnQueueSubmit2_ = nullptr;
+    pfnCmdWriteTimestamp2_ = nullptr;
 }
 
 void VulkanContext::waitIdle() const {
@@ -102,11 +181,48 @@ void VulkanContext::handleResize() {
     framebufferResized_ = true;
 }
 
-bool VulkanContext::createInstance() {
+bool VulkanContext::createInstance(bool requestValidation) {
     std::vector<const char*> exts = {
         VK_KHR_SURFACE_EXTENSION_NAME,
         VK_KHR_XLIB_SURFACE_EXTENSION_NAME
     };
+    std::vector<const char*> layers;
+    validationEnabled_ = false;
+
+    if (requestValidation) {
+        uint32_t layerCount = 0;
+        vkEnumerateInstanceLayerProperties(&layerCount, nullptr);
+        std::vector<VkLayerProperties> availLayers(layerCount);
+        vkEnumerateInstanceLayerProperties(&layerCount, availLayers.data());
+        bool hasKhronosVal = false;
+        for (const auto& lp : availLayers) {
+            if (std::strcmp(lp.layerName, "VK_LAYER_KHRONOS_validation") == 0) {
+                hasKhronosVal = true;
+                break;
+            }
+        }
+
+        uint32_t extCount = 0;
+        vkEnumerateInstanceExtensionProperties(nullptr, &extCount, nullptr);
+        std::vector<VkExtensionProperties> availExts(extCount);
+        vkEnumerateInstanceExtensionProperties(nullptr, &extCount, availExts.data());
+        bool hasDebugUtils = false;
+        for (const auto& ep : availExts) {
+            if (std::strcmp(ep.extensionName, VK_EXT_DEBUG_UTILS_EXTENSION_NAME) == 0) {
+                hasDebugUtils = true;
+                break;
+            }
+        }
+
+        if (hasKhronosVal && hasDebugUtils) {
+            layers.push_back("VK_LAYER_KHRONOS_validation");
+            exts.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+            validationEnabled_ = true;
+        } else {
+            RFE_LOG("VkValidation", "Requested validation unavailable (layer=%d, debugUtils=%d)",
+                    hasKhronosVal ? 1 : 0, hasDebugUtils ? 1 : 0);
+        }
+    }
 
     uint32_t instVer = VK_API_VERSION_1_0;
     vkEnumerateInstanceVersion(&instVer);
@@ -115,23 +231,56 @@ bool VulkanContext::createInstance() {
     VkApplicationInfo app{};
     app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
     app.pApplicationName = "Rocolly Foxy Engine - Everest 1:1";
-    app.applicationVersion = VK_MAKE_VERSION(0, 2, 0);
+    app.applicationVersion = VK_MAKE_API_VERSION(0, RFE_VERSION_MAJOR, RFE_VERSION_MINOR, RFE_VERSION_PATCH);
     app.pEngineName = "RFE";
-    app.engineVersion = VK_MAKE_VERSION(0, 2, 0);
+    app.engineVersion = VK_MAKE_API_VERSION(0, RFE_VERSION_MAJOR, RFE_VERSION_MINOR, RFE_VERSION_PATCH);
     app.apiVersion = targetApi;
 
-    RFE_LOG("Vulkan", "Instance API %u.%u.%u", VK_API_VERSION_MAJOR(targetApi),
-            VK_API_VERSION_MINOR(targetApi), VK_API_VERSION_PATCH(targetApi));
+    RFE_LOG("Vulkan", "Instance API %u.%u.%u (Validation=%s)", VK_API_VERSION_MAJOR(targetApi),
+            VK_API_VERSION_MINOR(targetApi), VK_API_VERSION_PATCH(targetApi),
+            validationEnabled_ ? "VK_LAYER_KHRONOS_validation" : "OFF");
+
+    VkValidationFeatureEnableEXT valEnables[] = {
+        VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
+    };
+    VkValidationFeaturesEXT valFeats{};
+    valFeats.sType = VK_STRUCTURE_TYPE_VALIDATION_FEATURES_EXT;
+    valFeats.enabledValidationFeatureCount = 1;
+    valFeats.pEnabledValidationFeatures = valEnables;
+
+    VkDebugUtilsMessengerCreateInfoEXT dbgCI{};
+    dbgCI.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT;
+    dbgCI.pNext = &valFeats;
+    dbgCI.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT
+                          | VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
+    dbgCI.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT
+                      | VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT
+                      | VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
+    dbgCI.pfnUserCallback = rfeDebugMessengerCallback;
+    dbgCI.pUserData = &gValidationCounters;
 
     VkInstanceCreateInfo ci{};
     ci.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
     ci.pApplicationInfo = &app;
     ci.enabledExtensionCount = static_cast<uint32_t>(exts.size());
     ci.ppEnabledExtensionNames = exts.data();
+    ci.enabledLayerCount = static_cast<uint32_t>(layers.size());
+    ci.ppEnabledLayerNames = layers.empty() ? nullptr : layers.data();
+    if (validationEnabled_) {
+        ci.pNext = &dbgCI;
+    }
 
     if (vkCreateInstance(&ci, nullptr, &instance_) != VK_SUCCESS) {
         std::cerr << "[RFE] vkCreateInstance failed\n";
         return false;
+    }
+
+    if (validationEnabled_) {
+        auto pfnCreate = reinterpret_cast<PFN_vkCreateDebugUtilsMessengerEXT>(
+            vkGetInstanceProcAddr(instance_, "vkCreateDebugUtilsMessengerEXT"));
+        if (pfnCreate) {
+            pfnCreate(instance_, &dbgCI, nullptr, &debugMessenger_);
+        }
     }
     return true;
 }
@@ -180,6 +329,7 @@ bool VulkanContext::pickPhysicalDevice() {
 
     VkPhysicalDeviceProperties props;
     vkGetPhysicalDeviceProperties(physDevice_, &props);
+    deviceApiVersion_ = props.apiVersion;
     timestampPeriodNs_ = props.limits.timestampPeriod;
     // Verify graphics queue family supports hardware GPU timestamps
     {
@@ -225,15 +375,78 @@ bool VulkanContext::createLogicalDevice() {
         }
     }
     RFE_LOG("Vulkan", "Hardware BC7 texture compression: %s", bc7Supported_ ? "SUPPORTED" : "FALLBACK RGBA8");
-    const char* devExts[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+
+    // RFE 0.9.5: Query & enable Vulkan 1.1 shaderDrawParameters (required by Slang SV_VertexID/SV_InstanceID)
+    //            + Vulkan 1.3 Core Synchronization2 (or VK_KHR_synchronization2 on 1.2)
+    std::vector<const char*> devExts = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+    sync2Enabled_ = false;
+    bool drawParamsSupported = false;
+
+    VkPhysicalDeviceVulkan11Features vk11Query{};
+    vk11Query.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES;
+    VkPhysicalDeviceSynchronization2Features sync2Query{};
+    sync2Query.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES;
+    sync2Query.pNext = (deviceApiVersion_ >= VK_API_VERSION_1_2) ? static_cast<void*>(&vk11Query) : nullptr;
+    VkPhysicalDeviceFeatures2 feats2Query{};
+    feats2Query.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+    feats2Query.pNext = &sync2Query;
+
+    bool hasSync2Ext = false;
+    if (deviceApiVersion_ < VK_API_VERSION_1_3) {
+        uint32_t devExtCnt = 0;
+        vkEnumerateDeviceExtensionProperties(physDevice_, nullptr, &devExtCnt, nullptr);
+        std::vector<VkExtensionProperties> devExtList(devExtCnt);
+        vkEnumerateDeviceExtensionProperties(physDevice_, nullptr, &devExtCnt, devExtList.data());
+        for (const auto& ep : devExtList) {
+            if (std::strcmp(ep.extensionName, VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME) == 0) {
+                hasSync2Ext = true;
+                break;
+            }
+        }
+    }
+    if (deviceApiVersion_ >= VK_API_VERSION_1_3 || hasSync2Ext) {
+        vkGetPhysicalDeviceFeatures2(physDevice_, &feats2Query);
+        if (sync2Query.synchronization2 == VK_TRUE) {
+            sync2Enabled_ = true;
+            if (deviceApiVersion_ < VK_API_VERSION_1_3) {
+                devExts.push_back(VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME);
+            }
+        }
+        if (deviceApiVersion_ >= VK_API_VERSION_1_2 && vk11Query.shaderDrawParameters == VK_TRUE) {
+            drawParamsSupported = true;
+        }
+    } else if (deviceApiVersion_ >= VK_API_VERSION_1_2) {
+        feats2Query.pNext = &vk11Query;
+        vkGetPhysicalDeviceFeatures2(physDevice_, &feats2Query);
+        drawParamsSupported = (vk11Query.shaderDrawParameters == VK_TRUE);
+    }
+
+    VkPhysicalDeviceVulkan11Features vk11Enable{};
+    vk11Enable.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES;
+    vk11Enable.shaderDrawParameters = VK_TRUE;
+
+    VkPhysicalDeviceSynchronization2Features sync2Enable{};
+    sync2Enable.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES;
+    sync2Enable.synchronization2 = VK_TRUE;
+
+    void* devPNext = nullptr;
+    if (drawParamsSupported) {
+        vk11Enable.pNext = devPNext;
+        devPNext = &vk11Enable;
+    }
+    if (sync2Enabled_) {
+        sync2Enable.pNext = devPNext;
+        devPNext = &sync2Enable;
+    }
 
     VkDeviceCreateInfo ci{};
     ci.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+    ci.pNext = devPNext;
     ci.queueCreateInfoCount = static_cast<uint32_t>(qCIs.size());
     ci.pQueueCreateInfos = qCIs.data();
     ci.pEnabledFeatures = &feats;
-    ci.enabledExtensionCount = 1;
-    ci.ppEnabledExtensionNames = devExts;
+    ci.enabledExtensionCount = static_cast<uint32_t>(devExts.size());
+    ci.ppEnabledExtensionNames = devExts.data();
 
     if (vkCreateDevice(physDevice_, &ci, nullptr, &device_) != VK_SUCCESS) {
         std::cerr << "[RFE] vkCreateDevice failed\n";
@@ -241,7 +454,84 @@ bool VulkanContext::createLogicalDevice() {
     }
     vkGetDeviceQueue(device_, graphicsFamily_, 0, &graphicsQueue_);
     vkGetDeviceQueue(device_, presentFamily_, 0, &presentQueue_);
+
+    if (sync2Enabled_) {
+        pfnCmdPipelineBarrier2_ = reinterpret_cast<PFN_vkCmdPipelineBarrier2>(
+            vkGetDeviceProcAddr(device_, "vkCmdPipelineBarrier2"));
+        pfnQueueSubmit2_ = reinterpret_cast<PFN_vkQueueSubmit2>(
+            vkGetDeviceProcAddr(device_, "vkQueueSubmit2"));
+        pfnCmdWriteTimestamp2_ = reinterpret_cast<PFN_vkCmdWriteTimestamp2>(
+            vkGetDeviceProcAddr(device_, "vkCmdWriteTimestamp2"));
+        if (!pfnCmdPipelineBarrier2_) {
+            pfnCmdPipelineBarrier2_ = reinterpret_cast<PFN_vkCmdPipelineBarrier2>(
+                vkGetDeviceProcAddr(device_, "vkCmdPipelineBarrier2KHR"));
+        }
+        if (!pfnQueueSubmit2_) {
+            pfnQueueSubmit2_ = reinterpret_cast<PFN_vkQueueSubmit2>(
+                vkGetDeviceProcAddr(device_, "vkQueueSubmit2KHR"));
+        }
+        if (!pfnCmdWriteTimestamp2_) {
+            pfnCmdWriteTimestamp2_ = reinterpret_cast<PFN_vkCmdWriteTimestamp2>(
+                vkGetDeviceProcAddr(device_, "vkCmdWriteTimestamp2KHR"));
+        }
+        if (!pfnCmdPipelineBarrier2_ || !pfnQueueSubmit2_ || !pfnCmdWriteTimestamp2_) {
+            sync2Enabled_ = false;
+        }
+    }
+    RFE_LOG("Vulkan", "Synchronization2 (vkCmdPipelineBarrier2 / vkQueueSubmit2 / vkCmdWriteTimestamp2): %s",
+            sync2Enabled_ ? "ACTIVE" : "LEGACY SYNC1");
     return true;
+}
+
+void VulkanContext::cmdImageBarrier(VkCommandBuffer cmd, VkImage image,
+                                    VkImageLayout oldLayout, VkImageLayout newLayout,
+                                    VkPipelineStageFlags2 srcStage, VkAccessFlags2 srcAccess,
+                                    VkPipelineStageFlags2 dstStage, VkAccessFlags2 dstAccess,
+                                    uint32_t baseMip, uint32_t mipCount) const {
+    if (sync2Enabled_ && pfnCmdPipelineBarrier2_) {
+        VkImageMemoryBarrier2 b2{};
+        b2.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+        b2.srcStageMask = srcStage;
+        b2.srcAccessMask = srcAccess;
+        b2.dstStageMask = dstStage;
+        b2.dstAccessMask = dstAccess;
+        b2.oldLayout = oldLayout;
+        b2.newLayout = newLayout;
+        b2.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b2.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b2.image = image;
+        b2.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, baseMip, mipCount, 0, 1};
+
+        VkDependencyInfo dep{};
+        dep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+        dep.imageMemoryBarrierCount = 1;
+        dep.pImageMemoryBarriers = &b2;
+        pfnCmdPipelineBarrier2_(cmd, &dep);
+    } else {
+        VkImageMemoryBarrier b{};
+        b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        b.srcAccessMask = toLegacyAccess(srcAccess);
+        b.dstAccessMask = toLegacyAccess(dstAccess);
+        b.oldLayout = oldLayout;
+        b.newLayout = newLayout;
+        b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.image = image;
+        b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, baseMip, mipCount, 0, 1};
+        vkCmdPipelineBarrier(cmd, toLegacyStage(srcStage), toLegacyStage(dstStage),
+                             0, 0, nullptr, 0, nullptr, 1, &b);
+    }
+}
+
+void VulkanContext::cmdWriteTimestamp(VkCommandBuffer cmd, VkPipelineStageFlags2 stage,
+                                      VkQueryPool pool, uint32_t query) const {
+    if (sync2Enabled_ && pfnCmdWriteTimestamp2_) {
+        pfnCmdWriteTimestamp2_(cmd, stage, pool, query);
+    } else {
+        VkPipelineStageFlagBits legacyBit = (stage & VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT)
+            ? VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+        vkCmdWriteTimestamp(cmd, legacyBit, pool, query);
+    }
 }
 
 bool VulkanContext::createSwapchain() {
@@ -404,17 +694,25 @@ bool VulkanContext::createRenderPass() {
     sub.pColorAttachments = &colorRef;
     sub.pDepthStencilAttachment = &depthRef;
 
-    VkSubpassDependency dep{};
-    dep.srcSubpass = VK_SUBPASS_EXTERNAL;
-    dep.dstSubpass = 0;
-    dep.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
-                     | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT
-                     | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
-    dep.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
-                     | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT
-                     | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
-    dep.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-    dep.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    VkSubpassDependency deps[2]{};
+    deps[0].srcSubpass = VK_SUBPASS_EXTERNAL;
+    deps[0].dstSubpass = 0;
+    deps[0].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+                         | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT
+                         | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+    deps[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+                         | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT
+                         | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+    deps[0].srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    deps[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+
+    // RFE 0.9.5: Explicit outgoing external subpass dependency for PRESENT_SRC_KHR layout transition (zero SYNC-HAZARD-PRESENT-AFTER-WRITE!)
+    deps[1].srcSubpass = 0;
+    deps[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+    deps[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    deps[1].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    deps[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    deps[1].dstAccessMask = 0;
 
     VkAttachmentDescription atts[] = {colorAtt, depthAtt};
     VkRenderPassCreateInfo rpci{};
@@ -423,8 +721,8 @@ bool VulkanContext::createRenderPass() {
     rpci.pAttachments = atts;
     rpci.subpassCount = 1;
     rpci.pSubpasses = &sub;
-    rpci.dependencyCount = 1;
-    rpci.pDependencies = &dep;
+    rpci.dependencyCount = 2;
+    rpci.pDependencies = deps;
 
     if (vkCreateRenderPass(device_, &rpci, nullptr, &renderPass_) != VK_SUCCESS) return false;
 
@@ -609,20 +907,12 @@ bool VulkanContext::createHdrResources() {
     // Initialize both cloud history images into SHADER_READ_ONLY_OPTIMAL so frame 0 history sampling is 100% validation-clean
     {
         VkCommandBuffer icmd = beginSingleTimeCommands();
-        VkImageMemoryBarrier barriers[2]{};
         for (int i = 0; i < 2; ++i) {
-            barriers[i].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-            barriers[i].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-            barriers[i].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-            barriers[i].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            barriers[i].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            barriers[i].image = cloudImages_[i];
-            barriers[i].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-            barriers[i].srcAccessMask = 0;
-            barriers[i].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            cmdImageBarrier(icmd, cloudImages_[i],
+                            VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                            VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
+                            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT);
         }
-        vkCmdPipelineBarrier(icmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                             0, 0, nullptr, 0, nullptr, 2, barriers);
         endSingleTimeCommands(icmd);
     }
     return true;
@@ -715,7 +1005,7 @@ void VulkanContext::markPassStart(VkCommandBuffer cmd, GpuPass pass) {
     if (!timestampsSupported_ || !timestampPools_[currentFrame_]) return;
     uint32_t q = 2u + 2u * static_cast<uint32_t>(pass);
     if (q < kTimestampQueriesPerFrame) {
-        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, timestampPools_[currentFrame_], q);
+        cmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, timestampPools_[currentFrame_], q);
     }
 }
 
@@ -723,7 +1013,7 @@ void VulkanContext::markPassEnd(VkCommandBuffer cmd, GpuPass pass) {
     if (!timestampsSupported_ || !timestampPools_[currentFrame_]) return;
     uint32_t q = 3u + 2u * static_cast<uint32_t>(pass);
     if (q < kTimestampQueriesPerFrame) {
-        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, timestampPools_[currentFrame_], q);
+        cmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, timestampPools_[currentFrame_], q);
     }
 }
 
@@ -842,7 +1132,7 @@ bool VulkanContext::beginFrameCommands(uint32_t& outImageIndex, VkCommandBuffer&
     vkBeginCommandBuffer(outCmd, &bi);
     if (timestampsSupported_ && timestampPools_[currentFrame_]) {
         vkCmdResetQueryPool(outCmd, timestampPools_[currentFrame_], 0, kTimestampQueriesPerFrame);
-        vkCmdWriteTimestamp(outCmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, timestampPools_[currentFrame_], 0);
+        cmdWriteTimestamp(outCmd, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, timestampPools_[currentFrame_], 0);
     }
     return true;
 }
@@ -963,22 +1253,47 @@ void VulkanContext::endFrame(uint32_t imageIndex) {
     VkCommandBuffer cmd = commandBuffers_[currentFrame_];
     vkCmdEndRenderPass(cmd);
     if (timestampsSupported_ && timestampPools_[currentFrame_]) {
-        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, timestampPools_[currentFrame_], 1);
+        cmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, timestampPools_[currentFrame_], 1);
         timestampPoolRecorded_[currentFrame_] = true;
     }
     vkEndCommandBuffer(cmd);
 
-    VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-    si.waitSemaphoreCount = 1;
-    si.pWaitSemaphores = &imageAvailSems_[currentFrame_];
-    si.pWaitDstStageMask = &waitStage;
-    si.commandBufferCount = 1;
-    si.pCommandBuffers = &cmd;
-    si.signalSemaphoreCount = 1;
-    si.pSignalSemaphores = &renderDoneSems_[imageIndex];
+    if (sync2Enabled_ && pfnQueueSubmit2_) {
+        VkSemaphoreSubmitInfo waitInfo{};
+        waitInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
+        waitInfo.semaphore = imageAvailSems_[currentFrame_];
+        waitInfo.stageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
 
-    vkQueueSubmit(graphicsQueue_, 1, &si, inFlightFences_[currentFrame_]);
+        VkCommandBufferSubmitInfo cmdInfo{};
+        cmdInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO;
+        cmdInfo.commandBuffer = cmd;
+
+        VkSemaphoreSubmitInfo sigInfo{};
+        sigInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
+        sigInfo.semaphore = renderDoneSems_[imageIndex];
+        sigInfo.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+
+        VkSubmitInfo2 si2{};
+        si2.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2;
+        si2.waitSemaphoreInfoCount = 1;
+        si2.pWaitSemaphoreInfos = &waitInfo;
+        si2.commandBufferInfoCount = 1;
+        si2.pCommandBufferInfos = &cmdInfo;
+        si2.signalSemaphoreInfoCount = 1;
+        si2.pSignalSemaphoreInfos = &sigInfo;
+        pfnQueueSubmit2_(graphicsQueue_, 1, &si2, inFlightFences_[currentFrame_]);
+    } else {
+        VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        si.waitSemaphoreCount = 1;
+        si.pWaitSemaphores = &imageAvailSems_[currentFrame_];
+        si.pWaitDstStageMask = &waitStage;
+        si.commandBufferCount = 1;
+        si.pCommandBuffers = &cmd;
+        si.signalSemaphoreCount = 1;
+        si.pSignalSemaphores = &renderDoneSems_[imageIndex];
+        vkQueueSubmit(graphicsQueue_, 1, &si, inFlightFences_[currentFrame_]);
+    }
 
     // RFE 0.9.3: Spec-compliant swapchain PNG capture after render pass completion and before present
     if (!pendingScreenshotPath_.empty()) {
@@ -1075,10 +1390,21 @@ VkCommandBuffer VulkanContext::beginSingleTimeCommands() const {
 void VulkanContext::endSingleTimeCommands(VkCommandBuffer cmd) const {
     if (cmd == VK_NULL_HANDLE) return;
     vkEndCommandBuffer(cmd);
-    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-    si.commandBufferCount = 1;
-    si.pCommandBuffers = &cmd;
-    vkQueueSubmit(graphicsQueue_, 1, &si, VK_NULL_HANDLE);
+    if (sync2Enabled_ && pfnQueueSubmit2_) {
+        VkCommandBufferSubmitInfo cmdInfo{};
+        cmdInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO;
+        cmdInfo.commandBuffer = cmd;
+        VkSubmitInfo2 si2{};
+        si2.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2;
+        si2.commandBufferInfoCount = 1;
+        si2.pCommandBufferInfos = &cmdInfo;
+        pfnQueueSubmit2_(graphicsQueue_, 1, &si2, VK_NULL_HANDLE);
+    } else {
+        VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        si.commandBufferCount = 1;
+        si.pCommandBuffers = &cmd;
+        vkQueueSubmit(graphicsQueue_, 1, &si, VK_NULL_HANDLE);
+    }
     vkQueueWaitIdle(graphicsQueue_);
     vkFreeCommandBuffers(device_, commandPool_, 1, &cmd);
 }
@@ -1203,21 +1529,11 @@ bool VulkanContext::createTexture2D_Mipmapped(uint32_t w, uint32_t h, const void
     vkUnmapMemory(device_, staging.memory);
 
     VkCommandBuffer cmd = beginSingleTimeCommands();
-    VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-    barrier.image = outTex.image;
-    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    barrier.subresourceRange.baseArrayLayer = 0;
-    barrier.subresourceRange.layerCount = 1;
-    barrier.subresourceRange.baseMipLevel = 0;
-    barrier.subresourceRange.levelCount = mipLevels;
-    barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    barrier.srcAccessMask = 0;
-    barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                         0, 0, nullptr, 0, nullptr, 1, &barrier);
+    cmdImageBarrier(cmd, outTex.image,
+                    VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
+                    VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                    0, mipLevels);
 
     VkBufferImageCopy reg{};
     reg.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
@@ -1228,16 +1544,13 @@ bool VulkanContext::createTexture2D_Mipmapped(uint32_t w, uint32_t h, const void
 
     int32_t mipW = static_cast<int32_t>(w);
     int32_t mipH = static_cast<int32_t>(h);
-    barrier.subresourceRange.levelCount = 1;
 
     for (uint32_t i = 1; i < mipLevels; ++i) {
-        barrier.subresourceRange.baseMipLevel = i - 1;
-        barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-        barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-        barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                             0, 0, nullptr, 0, nullptr, 1, &barrier);
+        cmdImageBarrier(cmd, outTex.image,
+                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                        VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                        VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
+                        i - 1, 1);
 
         VkImageBlit blit{};
         blit.srcOffsets[0] = {0, 0, 0};
@@ -1253,23 +1566,20 @@ bool VulkanContext::createTexture2D_Mipmapped(uint32_t w, uint32_t h, const void
                        outTex.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                        1, &blit, VK_FILTER_LINEAR);
 
-        barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-        barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        barrier.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-        barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                             0, 0, nullptr, 0, nullptr, 1, &barrier);
+        cmdImageBarrier(cmd, outTex.image,
+                        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                        VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
+                        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT,
+                        i - 1, 1);
         mipW = nextW;
         mipH = nextH;
     }
 
-    barrier.subresourceRange.baseMipLevel = mipLevels - 1;
-    barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                         0, 0, nullptr, 0, nullptr, 1, &barrier);
+    cmdImageBarrier(cmd, outTex.image,
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                    VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT,
+                    mipLevels - 1, 1);
     endSingleTimeCommands(cmd);
     destroyBuffer(staging);
 
@@ -1376,27 +1686,20 @@ bool VulkanContext::createTexture2D_Compressed(uint32_t w, uint32_t h, VkFormat 
     vkUnmapMemory(device_, staging.memory);
 
     VkCommandBuffer cmd = beginSingleTimeCommands();
-    VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-    barrier.image = outTex.image;
-    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, mipLevels, 0, 1};
-    barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    barrier.srcAccessMask = 0;
-    barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                         0, 0, nullptr, 0, nullptr, 1, &barrier);
+    cmdImageBarrier(cmd, outTex.image,
+                    VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
+                    VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                    0, mipLevels);
 
     vkCmdCopyBufferToImage(cmd, staging.handle, outTex.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                            static_cast<uint32_t>(regions.size()), regions.data());
 
-    barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                         0, 0, nullptr, 0, nullptr, 1, &barrier);
+    cmdImageBarrier(cmd, outTex.image,
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                    VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT,
+                    0, mipLevels);
     endSingleTimeCommands(cmd);
     destroyBuffer(staging);
 
@@ -1495,28 +1798,22 @@ bool VulkanContext::createTexture2D_R16(uint32_t w, uint32_t h, const uint16_t* 
     vkUnmapMemory(device_, staging.memory);
 
     VkCommandBuffer cmd = beginSingleTimeCommands();
-    VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-    barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.image = outTex.image;
-    barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                         0, 0, nullptr, 0, nullptr, 1, &barrier);
+    cmdImageBarrier(cmd, outTex.image,
+                    VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
+                    VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
 
     VkBufferImageCopy region{};
     region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     region.imageExtent = {w, h, 1};
     vkCmdCopyBufferToImage(cmd, staging.handle, outTex.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
 
-    barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                         0, 0, nullptr, 0, nullptr, 1, &barrier);
+    // RFE 0.9.5: DEM R16 heightmap is sampled by BOTH vertex & fragment stages in terrain.slang!
+    cmdImageBarrier(cmd, outTex.image,
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                    VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                    VK_ACCESS_2_SHADER_READ_BIT);
 
     endSingleTimeCommands(cmd);
     destroyBuffer(staging);
@@ -1546,28 +1843,20 @@ void VulkanContext::updateTexture2D(Texture2D& tex, uint32_t w, uint32_t h, cons
     vkUnmapMemory(device_, staging.memory);
 
     VkCommandBuffer cmd = beginSingleTimeCommands();
-    VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-    barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.image = tex.image;
-    barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                         0, 0, nullptr, 0, nullptr, 1, &barrier);
+    cmdImageBarrier(cmd, tex.image,
+                    VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
+                    VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
 
     VkBufferImageCopy region{};
     region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     region.imageExtent = {w, h, 1};
     vkCmdCopyBufferToImage(cmd, staging.handle, tex.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
 
-    barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                         0, 0, nullptr, 0, nullptr, 1, &barrier);
+    cmdImageBarrier(cmd, tex.image,
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                    VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT);
 
     endSingleTimeCommands(cmd);
     destroyBuffer(staging);
@@ -1631,21 +1920,10 @@ bool VulkanContext::captureSwapchainPng(uint32_t imageIndex, const std::string& 
     }
 
     VkCommandBuffer cmd = beginSingleTimeCommands();
-
-    VkImageMemoryBarrier toSrc{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-    toSrc.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-    toSrc.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-    toSrc.oldLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-    toSrc.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-    toSrc.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    toSrc.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    toSrc.image = swapImages_[imageIndex];
-    toSrc.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-
-    vkCmdPipelineBarrier(cmd,
-                         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                         VK_PIPELINE_STAGE_TRANSFER_BIT,
-                         0, 0, nullptr, 0, nullptr, 1, &toSrc);
+    cmdImageBarrier(cmd, swapImages_[imageIndex],
+                    VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                    VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                    VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
 
     VkBufferImageCopy region{};
     region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
@@ -1653,16 +1931,10 @@ bool VulkanContext::captureSwapchainPng(uint32_t imageIndex, const std::string& 
     vkCmdCopyImageToBuffer(cmd, swapImages_[imageIndex], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                            staging.handle, 1, &region);
 
-    VkImageMemoryBarrier toPresent = toSrc;
-    toPresent.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-    toPresent.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT;
-    toPresent.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-    toPresent.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-
-    vkCmdPipelineBarrier(cmd,
-                         VK_PIPELINE_STAGE_TRANSFER_BIT,
-                         VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
-                         0, 0, nullptr, 0, nullptr, 1, &toPresent);
+    cmdImageBarrier(cmd, swapImages_[imageIndex],
+                    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                    VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
+                    VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, VK_ACCESS_2_NONE);
 
     endSingleTimeCommands(cmd);
 
