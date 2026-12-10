@@ -51,6 +51,9 @@ public:
     static Mesh createAluminumLadder(const VulkanContext& ctx, float length = 5.4f, float width = 0.56f);
     static Mesh createSnowBridge(const VulkanContext& ctx, float length = 3.6f, float width = 1.65f);
     static Mesh createUnitRopeSegment(const VulkanContext& ctx);
+    // RFE 0.9.0: 3D Expedition Mountaineer / Sherpa silhouette + glowing forehead headlamp emitter
+    static Mesh createAlpinistFigure(const VulkanContext& ctx);
+    static Mesh createHeadlampOrb(const VulkanContext& ctx);
 
 private:
     Buffer vbo_;

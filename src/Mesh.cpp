@@ -989,4 +989,88 @@ Mesh Mesh::createUnitRopeSegment(const VulkanContext& ctx) {
     return m;
 }
 
+Mesh Mesh::createAlpinistFigure(const VulkanContext& ctx) {
+    std::vector<MeshVertex> verts;
+    std::vector<uint32_t> indices;
+
+    auto addPart = [&](const glm::vec3& c, const glm::vec3& halfExt) {
+        glm::vec3 p000 = c + glm::vec3(-halfExt.x, -halfExt.y, -halfExt.z);
+        glm::vec3 p100 = c + glm::vec3( halfExt.x, -halfExt.y, -halfExt.z);
+        glm::vec3 p110 = c + glm::vec3( halfExt.x,  halfExt.y, -halfExt.z);
+        glm::vec3 p010 = c + glm::vec3(-halfExt.x,  halfExt.y, -halfExt.z);
+        glm::vec3 p001 = c + glm::vec3(-halfExt.x, -halfExt.y,  halfExt.z);
+        glm::vec3 p101 = c + glm::vec3( halfExt.x, -halfExt.y,  halfExt.z);
+        glm::vec3 p111 = c + glm::vec3( halfExt.x,  halfExt.y,  halfExt.z);
+        glm::vec3 p011 = c + glm::vec3(-halfExt.x,  halfExt.y,  halfExt.z);
+        addQuad(verts, indices, p001, p101, p111, p011, {0,0}, {1,0}, {1,1}, {0,1}, false);
+        addQuad(verts, indices, p100, p000, p010, p110, {0,0}, {1,0}, {1,1}, {0,1}, false);
+        addQuad(verts, indices, p000, p001, p011, p010, {0,0}, {1,0}, {1,1}, {0,1}, false);
+        addQuad(verts, indices, p101, p100, p110, p111, {0,0}, {1,0}, {1,1}, {0,1}, false);
+        addQuad(verts, indices, p011, p111, p110, p010, {0,0}, {1,0}, {1,1}, {0,1}, false);
+        addQuad(verts, indices, p000, p100, p101, p001, {0,0}, {1,0}, {1,1}, {0,1}, false);
+    };
+
+    // High-altitude insulated boots + legs (striding forward along +Z)
+    addTubeSegment(verts, indices, {-0.13f, 0.04f,  0.10f}, {-0.12f, 0.84f,  0.02f}, 0.085f, 7);
+    addTubeSegment(verts, indices, { 0.13f, 0.04f, -0.10f}, { 0.12f, 0.84f, -0.02f}, 0.085f, 7);
+    addPart({-0.13f, 0.06f,  0.15f}, {0.08f, 0.06f, 0.15f});
+    addPart({ 0.13f, 0.06f, -0.05f}, {0.08f, 0.06f, 0.15f});
+
+    // Puffy 8000m down expedition suit torso
+    addPart({0.0f, 1.14f, 0.0f}, {0.23f, 0.31f, 0.16f});
+
+    // Heavy 75L expedition backpack + oxygen cylinder strapped on back (-Z)
+    addPart({0.0f, 1.18f, -0.24f}, {0.19f, 0.30f, 0.12f});
+    addTubeSegment(verts, indices, {0.12f, 0.96f, -0.34f}, {0.12f, 1.48f, -0.34f}, 0.055f, 7);
+
+    // Arms + right-hand trekking/ice-axe staff
+    addTubeSegment(verts, indices, {-0.24f, 1.38f, 0.02f}, {-0.30f, 0.96f, 0.16f}, 0.065f, 6);
+    addTubeSegment(verts, indices, { 0.24f, 1.38f, 0.02f}, { 0.30f, 1.02f, 0.22f}, 0.065f, 6);
+    addTubeSegment(verts, indices, { 0.31f, 0.02f, 0.34f}, { 0.30f, 1.18f, 0.20f}, 0.018f, 5); // Ice axe shaft
+    addPart({0.30f, 1.18f, 0.24f}, {0.02f, 0.025f, 0.13f}); // Ice axe pick head
+
+    // Helmeted head + goggles visor (+Z)
+    addPart({0.0f, 1.60f, 0.02f}, {0.12f, 0.14f, 0.13f});
+    addPart({0.0f, 1.63f, 0.14f}, {0.10f, 0.045f, 0.03f});
+
+    computeFlatNormals(verts, indices);
+    Mesh m;
+    m.upload(ctx, verts, indices);
+    return m;
+}
+
+Mesh Mesh::createHeadlampOrb(const VulkanContext& ctx) {
+    std::vector<MeshVertex> verts;
+    std::vector<uint32_t> indices;
+    constexpr int kRings = 6;
+    constexpr int kSectors = 10;
+    constexpr float kR = 0.075f;
+    for (int r = 0; r <= kRings; ++r) {
+        float v = static_cast<float>(r) / kRings;
+        float phi = (v - 0.5f) * kPi;
+        float y = std::sin(phi) * kR;
+        float ringR = std::cos(phi) * kR;
+        for (int s = 0; s <= kSectors; ++s) {
+            float u = static_cast<float>(s) / kSectors;
+            float theta = u * 2.0f * kPi;
+            glm::vec3 p(std::cos(theta) * ringR, y, std::sin(theta) * ringR);
+            glm::vec3 n = glm::normalize(p);
+            verts.push_back({p, n, {u, v}});
+        }
+    }
+    for (int r = 0; r < kRings; ++r) {
+        for (int s = 0; s < kSectors; ++s) {
+            uint32_t a = r * (kSectors + 1) + s;
+            uint32_t b = a + 1;
+            uint32_t c = (r + 1) * (kSectors + 1) + s;
+            uint32_t d = c + 1;
+            indices.push_back(a); indices.push_back(c); indices.push_back(b);
+            indices.push_back(b); indices.push_back(c); indices.push_back(d);
+        }
+    }
+    Mesh m;
+    m.upload(ctx, verts, indices);
+    return m;
+}
+
 } // namespace rfe
