@@ -72,6 +72,15 @@ public:
     void endFrame(uint32_t imageIndex);
     void waitIdle() const;
 
+    // RFE 0.9.3: Lossless PNG Screenshot Capture from GPU Swapchain (native or 4K UHD 3840px export)
+    bool captureSwapchainPng(uint32_t imageIndex, const std::string& pngPath, bool export4K = true) const;
+    void requestScreenshot(const std::string& pngPath, bool export4K = true) {
+        pendingScreenshotPath_ = pngPath;
+        pendingScreenshot4K_ = export4K;
+    }
+    bool lastScreenshotOk() const { return lastScreenshotOk_; }
+    const std::string& lastScreenshotPath() const { return lastScreenshotPath_; }
+
     // RFE 0.6.9: Per-pass hardware GPU timestamp markers (read back stall-free after frame fence)
     void markPassStart(VkCommandBuffer cmd, GpuPass pass);
     void markPassEnd(VkCommandBuffer cmd, GpuPass pass);
@@ -173,6 +182,11 @@ private:
     uint32_t currentFrame_ = 0;
     bool framebufferResized_ = false;
     bool bc7Supported_ = false;
+    bool swapTransferSrc_ = false;
+    std::string pendingScreenshotPath_;
+    bool pendingScreenshot4K_ = true;
+    bool lastScreenshotOk_ = false;
+    std::string lastScreenshotPath_;
 
     // RFE 0.6.9: Hardware GPU Timestamp Query Pools (stall-free double-buffered readback)
     static constexpr uint32_t kTimestampQueriesPerFrame = 2 + 2 * static_cast<uint32_t>(GpuPass::Count); // Exact 14 queries: [0]=start,[1]=end,[2..13]=6 passes

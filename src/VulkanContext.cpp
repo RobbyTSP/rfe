@@ -8,6 +8,22 @@
 #include <algorithm>
 #include <set>
 #include <cstring>
+#include <cmath>
+#include <filesystem>
+
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
+#pragma GCC diagnostic ignored "-Warray-bounds"
+#pragma GCC diagnostic ignored "-Wunused-function"
+#endif
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include <stb_image_write.h>
+#define STB_IMAGE_RESIZE_IMPLEMENTATION
+#include <stb_image_resize2.h>
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 
 namespace rfe {
 
@@ -268,7 +284,9 @@ bool VulkanContext::createSwapchain() {
     ci.imageColorSpace = chosen.colorSpace;
     ci.imageExtent = swapExtent_;
     ci.imageArrayLayers = 1;
-    ci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    swapTransferSrc_ = (caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0;
+    ci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                    (swapTransferSrc_ ? static_cast<VkImageUsageFlags>(VK_IMAGE_USAGE_TRANSFER_SRC_BIT) : 0u);
 
     uint32_t qIdx[] = {graphicsFamily_, presentFamily_};
     if (graphicsFamily_ != presentFamily_) {
@@ -962,6 +980,14 @@ void VulkanContext::endFrame(uint32_t imageIndex) {
 
     vkQueueSubmit(graphicsQueue_, 1, &si, inFlightFences_[currentFrame_]);
 
+    // RFE 0.9.3: Spec-compliant swapchain PNG capture after render pass completion and before present
+    if (!pendingScreenshotPath_.empty()) {
+        vkWaitForFences(device_, 1, &inFlightFences_[currentFrame_], VK_TRUE, UINT64_MAX);
+        lastScreenshotOk_ = captureSwapchainPng(imageIndex, pendingScreenshotPath_, pendingScreenshot4K_);
+        lastScreenshotPath_ = pendingScreenshotPath_;
+        pendingScreenshotPath_.clear();
+    }
+
     VkPresentInfoKHR pi{};
     pi.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
     pi.waitSemaphoreCount = 1;
@@ -1582,6 +1608,124 @@ VkShaderModule VulkanContext::loadShaderModule(const std::string& spvPath) const
         return VK_NULL_HANDLE;
     }
     return mod;
+}
+
+bool VulkanContext::captureSwapchainPng(uint32_t imageIndex, const std::string& pngPath, bool export4K) const {
+    if (!device_ || !swapTransferSrc_ || imageIndex >= swapImages_.size() || pngPath.empty()) {
+        RFE_LOG("RFE", "Screenshot capture unavailable (transferSrc=%d, idx=%u)",
+                swapTransferSrc_ ? 1 : 0, imageIndex);
+        return false;
+    }
+
+    const uint32_t w = swapExtent_.width;
+    const uint32_t h = swapExtent_.height;
+    if (w == 0 || h == 0) return false;
+
+    const VkDeviceSize byteSize = static_cast<VkDeviceSize>(w) * h * 4;
+    Buffer staging{};
+    if (!createBuffer(byteSize, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                      staging)) {
+        RFE_LOG("RFE", "Screenshot staging buffer allocation failed");
+        return false;
+    }
+
+    VkCommandBuffer cmd = beginSingleTimeCommands();
+
+    VkImageMemoryBarrier toSrc{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    toSrc.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    toSrc.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    toSrc.oldLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    toSrc.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    toSrc.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toSrc.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toSrc.image = swapImages_[imageIndex];
+    toSrc.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+
+    vkCmdPipelineBarrier(cmd,
+                         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                         VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         0, 0, nullptr, 0, nullptr, 1, &toSrc);
+
+    VkBufferImageCopy region{};
+    region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    region.imageExtent = {w, h, 1};
+    vkCmdCopyImageToBuffer(cmd, swapImages_[imageIndex], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                           staging.handle, 1, &region);
+
+    VkImageMemoryBarrier toPresent = toSrc;
+    toPresent.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    toPresent.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT;
+    toPresent.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    toPresent.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+
+    vkCmdPipelineBarrier(cmd,
+                         VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                         0, 0, nullptr, 0, nullptr, 1, &toPresent);
+
+    endSingleTimeCommands(cmd);
+
+    void* mapped = nullptr;
+    if (vkMapMemory(device_, staging.memory, 0, byteSize, 0, &mapped) != VK_SUCCESS || !mapped) {
+        destroyBuffer(staging);
+        return false;
+    }
+
+    const bool isBgra = (swapFormat_ == VK_FORMAT_B8G8R8A8_UNORM ||
+                         swapFormat_ == VK_FORMAT_B8G8R8A8_SRGB);
+    const uint8_t* src = static_cast<const uint8_t*>(mapped);
+    std::vector<uint8_t> rgb(static_cast<size_t>(w) * h * 3);
+    const size_t pxCount = static_cast<size_t>(w) * h;
+    for (size_t i = 0; i < pxCount; ++i) {
+        const size_t s = i * 4;
+        const size_t d = i * 3;
+        if (isBgra) {
+            rgb[d + 0] = src[s + 2];
+            rgb[d + 1] = src[s + 1];
+            rgb[d + 2] = src[s + 0];
+        } else {
+            rgb[d + 0] = src[s + 0];
+            rgb[d + 1] = src[s + 1];
+            rgb[d + 2] = src[s + 2];
+        }
+    }
+
+    vkUnmapMemory(device_, staging.memory);
+    destroyBuffer(staging);
+
+    int outW = static_cast<int>(w);
+    int outH = static_cast<int>(h);
+    const uint8_t* writePtr = rgb.data();
+    std::vector<uint8_t> rgb4K;
+
+    if (export4K && w < 3840) {
+        outW = 3840;
+        outH = std::max(1, static_cast<int>(std::lround(3840.0 * static_cast<double>(h) / static_cast<double>(w))));
+        rgb4K.resize(static_cast<size_t>(outW) * outH * 3);
+        if (stbir_resize_uint8_srgb(rgb.data(), static_cast<int>(w), static_cast<int>(h), static_cast<int>(w * 3),
+                                    rgb4K.data(), outW, outH, outW * 3, STBIR_RGB)) {
+            writePtr = rgb4K.data();
+        } else {
+            outW = static_cast<int>(w);
+            outH = static_cast<int>(h);
+        }
+    }
+
+    std::error_code ec;
+    std::filesystem::path p(pngPath);
+    if (p.has_parent_path()) {
+        std::filesystem::create_directories(p.parent_path(), ec);
+    }
+
+    stbi_write_png_compression_level = 6;
+    const int ok = stbi_write_png(pngPath.c_str(), outW, outH, 3, writePtr, outW * 3);
+    if (ok != 0) {
+        RFE_LOG("RFE", "Saved lossless PNG screenshot (%dx%d -> %s)", outW, outH, pngPath.c_str());
+    } else {
+        RFE_LOG("RFE", "Failed to write PNG screenshot: %s", pngPath.c_str());
+    }
+    return ok != 0;
 }
 
 } // namespace rfe

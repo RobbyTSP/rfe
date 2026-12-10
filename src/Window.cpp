@@ -50,6 +50,7 @@ Key keysymToRfeKey(KeySym ks) {
         case XK_Escape:       return Key::Escape;
         case XK_bracketleft:  return Key::LeftBracket;
         case XK_bracketright: return Key::RightBracket;
+        case XK_F2:           return Key::F2;
         case XK_F3:           return Key::F3;
         case XK_F4:           return Key::F4;
         case XK_F5:           return Key::F5;
@@ -59,6 +60,7 @@ Key keysymToRfeKey(KeySym ks) {
         case XK_F9:           return Key::F9;
         case XK_F10:          return Key::F10;
         case XK_F11:          return Key::F11;
+        case XK_F12:          return Key::F12;
         case XK_1:            return Key::Num1;
         case XK_2:            return Key::Num2;
         case XK_3:            return Key::Num3;
