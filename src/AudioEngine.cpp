@@ -567,6 +567,50 @@ bool AudioEngine::init() {
         }
         bufHeliRotor_ = createMonoBuffer(toPcm16(hbuf), kSampleRate);
     }
+    // RFE 0.9.4: Procedural Yellow-billed Alpine Chough ("kree-kree!") & Himalayan Bearded Vulture soaring calls
+    {
+        // Alpine Chough: bright, crisp double-syllable echoing mountain whistle-trill (~0.62s)
+        const int nC = static_cast<int>(kSampleRate * 0.62f);
+        std::vector<float> cbuf(nC, 0.0f);
+        uint32_t seed = 0xC0C4094u;
+        float ph1 = 0.0f, ph2 = 0.0f;
+        for (int i = 0; i < nC; ++i) {
+            float t = static_cast<float>(i) / static_cast<float>(kSampleRate);
+            float env1 = (t < 0.22f) ? std::sin((t / 0.22f) * 3.14159265f) : 0.0f;
+            float env2 = (t >= 0.28f && t < 0.56f) ? std::sin(((t - 0.28f) / 0.28f) * 3.14159265f) : 0.0f;
+            float env = std::max(env1, env2 * 0.88f);
+            float localT = (t < 0.25f) ? (t / 0.22f) : ((t - 0.28f) / 0.28f);
+            float baseF = 1680.0f + 560.0f * std::sin(std::clamp(localT, 0.0f, 1.0f) * 3.14159265f)
+                        + 95.0f * std::sin(kTwoPi * 36.0f * t);
+            ph1 += kTwoPi * baseF / static_cast<float>(kSampleRate);
+            ph2 += kTwoPi * (baseF * 1.98f) / static_cast<float>(kSampleRate);
+            float rasp = xorshiftNoise(seed) * 0.10f;
+            float s = (std::sin(ph1) * 0.62f + std::sin(ph2) * 0.26f + rasp) * env * 0.78f;
+            cbuf[i] = std::clamp(s, -0.95f, 0.95f);
+        }
+        bufChoughCall_ = createMonoBuffer(toPcm16(cbuf), kSampleRate);
+
+        // Himalayan Bearded Vulture: resonant high-altitude soaring raptor cry (~0.95s descending whistle)
+        const int nV = static_cast<int>(kSampleRate * 0.95f);
+        std::vector<float> vbuf(nV, 0.0f);
+        seed = 0xBA479E1Eu;
+        ph1 = 0.0f;
+        ph2 = 0.0f;
+        float lp = 0.0f;
+        for (int i = 0; i < nV; ++i) {
+            float t = static_cast<float>(i) / static_cast<float>(kSampleRate);
+            float u = t / 0.95f;
+            float env = std::min(1.0f, u / 0.14f) * std::pow(std::max(0.0f, 1.0f - u), 1.35f);
+            float f = 2250.0f * std::exp(-0.52f * u) + 55.0f * std::sin(kTwoPi * 14.0f * t);
+            ph1 += kTwoPi * f / static_cast<float>(kSampleRate);
+            ph2 += kTwoPi * (f * 1.50f) / static_cast<float>(kSampleRate);
+            float nz = xorshiftNoise(seed);
+            lp += 0.22f * (nz - lp);
+            float s = (std::sin(ph1) * 0.54f + std::sin(ph2) * 0.22f + lp * 0.28f) * env * 0.80f;
+            vbuf[i] = std::clamp(s, -0.95f, 0.95f);
+        }
+        bufVultureCall_ = createMonoBuffer(toPcm16(vbuf), kSampleRate);
+    }
 
     auto makeLoopSrc = [](uint32_t buf, bool relative, float refDist, float maxDist, float rolloff) -> uint32_t {
         ALuint s = 0;
@@ -607,6 +651,7 @@ bool AudioEngine::init() {
     srcThunder_  = makeOneShotSrc(bufThunder_, 180.0f, 4000.0f, 0.35f);
     srcEventA_   = makeOneShotSrc(bufGlacierCrack_, 120.0f, 3500.0f, 0.45f);
     srcEventB_   = makeOneShotSrc(bufAvalanche_,    160.0f, 4200.0f, 0.40f);
+    srcBird_     = makeOneShotSrc(bufChoughCall_,    32.0f,  750.0f, 0.65f);
     {
         ALuint gs = 0;
         alGenSources(1, &gs);
@@ -644,7 +689,7 @@ bool AudioEngine::init() {
                 efxActive_ = true;
 
                 // Route 3D world sources into the Himalayan mountain reverb slot (heartbeat & breath stay dry!)
-                ALuint worldSrcs[] = {srcWind3D_, srcHowl3D_, srcFootstep_, srcIceAxe_, srcThunder_, srcEventA_, srcEventB_};
+                ALuint worldSrcs[] = {srcWind3D_, srcHowl3D_, srcFootstep_, srcIceAxe_, srcThunder_, srcEventA_, srcEventB_, srcBird_};
                 for (ALuint s : worldSrcs) {
                     if (s) alSource3i(s, AL_AUXILIARY_SEND_FILTER, static_cast<ALint>(reverbSlot_), 0, AL_FILTER_NULL);
                 }
@@ -658,7 +703,7 @@ bool AudioEngine::init() {
                     pAlFilterf(wf, AL_LOWPASS_GAINHF, 1.0f);
                     windFilter_ = static_cast<uint32_t>(wf);
                     // Route BOTH direct path AND reverb aux send through windFilter_ so outdoor storm never leaks bright reverb into tents!
-                    ALuint outdoorSrcs[] = {srcWind3D_, srcHowl3D_, srcRain3D_, srcThunder_, srcEventA_, srcEventB_};
+                    ALuint outdoorSrcs[] = {srcWind3D_, srcHowl3D_, srcRain3D_, srcThunder_, srcEventA_, srcEventB_, srcBird_};
                     for (ALuint s : outdoorSrcs) {
                         if (!s) continue;
                         alSourcei(s, AL_DIRECT_FILTER, static_cast<ALint>(windFilter_));
@@ -685,7 +730,7 @@ void AudioEngine::shutdown() {
     clearCampEmitters();
 
     ALuint srcs[] = {srcWind3D_, srcHowl3D_, srcRain3D_, srcHeartbeat_, srcBreath_, srcStoveHiss_, srcHeliRotor_,
-                     srcFootstep_, srcIceAxe_, srcThunder_, srcEventA_, srcEventB_, srcGear_};
+                     srcFootstep_, srcIceAxe_, srcThunder_, srcEventA_, srcEventB_, srcGear_, srcBird_};
     for (ALuint s : srcs) {
         if (s) {
             alSourceStop(s);
@@ -697,7 +742,7 @@ void AudioEngine::shutdown() {
         }
     }
     srcWind3D_ = srcHowl3D_ = srcRain3D_ = srcHeartbeat_ = srcBreath_ = srcStoveHiss_ = srcHeliRotor_ = 0;
-    srcFootstep_ = srcIceAxe_ = srcThunder_ = srcEventA_ = srcEventB_ = srcGear_ = 0;
+    srcFootstep_ = srcIceAxe_ = srcThunder_ = srcEventA_ = srcEventB_ = srcGear_ = srcBird_ = 0;
 
     if (efxActive_) {
         ALuint wf = static_cast<ALuint>(windFilter_);
@@ -718,7 +763,8 @@ void AudioEngine::shutdown() {
     ALuint bufs[] = {
         bufWindLow_, bufWindHowl_, bufRain_, bufTentFlap_, bufCampBeacon_, bufHeartbeat_, bufBreath_, bufStoveHiss_,
         bufFootstep_, bufFootstepIce_, bufFootstepRock_, bufIceAxe_, bufThunder_,
-        bufGlacierCrack_, bufAvalanche_, bufRadioClick_, bufTentZipper_, bufHeadlampClick_, bufFlareIgnite_, bufO2Mask_, bufThermos_, bufHeliRotor_
+        bufGlacierCrack_, bufAvalanche_, bufRadioClick_, bufTentZipper_, bufHeadlampClick_, bufFlareIgnite_, bufO2Mask_, bufThermos_, bufHeliRotor_,
+        bufChoughCall_, bufVultureCall_
     };
     for (ALuint b : bufs) {
         if (b) alDeleteBuffers(1, &b);
@@ -726,6 +772,7 @@ void AudioEngine::shutdown() {
     bufWindLow_ = bufWindHowl_ = bufRain_ = bufTentFlap_ = bufCampBeacon_ = bufHeartbeat_ = bufBreath_ = bufStoveHiss_ = 0;
     bufFootstep_ = bufFootstepIce_ = bufFootstepRock_ = bufIceAxe_ = bufThunder_ = 0;
     bufGlacierCrack_ = bufAvalanche_ = bufRadioClick_ = bufTentZipper_ = bufHeadlampClick_ = bufFlareIgnite_ = bufO2Mask_ = bufThermos_ = bufHeliRotor_ = 0;
+    bufChoughCall_ = bufVultureCall_ = 0;
 
     alcMakeContextCurrent(nullptr);
     if (context_) {
@@ -1177,6 +1224,25 @@ void AudioEngine::triggerFlareIgnite(const glm::vec3& worldPos) {
     ev.maxDist = 180.0f;
     ev.rolloff = 0.85f;
     playEventNow(ev);
+}
+
+void AudioEngine::triggerBirdCallAt(const glm::vec3& worldPos, const glm::vec3& velocityMs, bool isVulture) {
+    if (!initialized_ || !srcBird_) return;
+    uint32_t buf = isVulture ? bufVultureCall_ : bufChoughCall_;
+    if (!buf) return;
+    ALint state = AL_STOPPED;
+    alGetSourcei(srcBird_, AL_SOURCE_STATE, &state);
+    if (state == AL_PLAYING) return; // Don't cut off an active bird cry mid-syllable
+    alSourcei(srcBird_, AL_BUFFER, static_cast<ALint>(buf));
+    alSource3f(srcBird_, AL_POSITION, worldPos.x, worldPos.y, worldPos.z);
+    alSource3f(srcBird_, AL_VELOCITY, velocityMs.x, velocityMs.y, velocityMs.z);
+    alSourcef(srcBird_, AL_REFERENCE_DISTANCE, isVulture ? 55.0f : 28.0f);
+    alSourcef(srcBird_, AL_MAX_DISTANCE, isVulture ? 750.0f : 420.0f);
+    alSourcef(srcBird_, AL_ROLLOFF_FACTOR, isVulture ? 0.55f : 0.72f);
+    float tentCut = 1.0f - tentShelter_ * 0.78f;
+    alSourcef(srcBird_, AL_GAIN, (isVulture ? 0.58f : 0.48f) * tentCut);
+    alSourcef(srcBird_, AL_PITCH, (isVulture ? 0.90f : 0.92f) + nextRandF() * 0.18f);
+    alSourcePlay(srcBird_);
 }
 
 void AudioEngine::triggerFootstep() {

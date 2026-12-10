@@ -62,6 +62,9 @@ public:
     static Mesh createFirstPersonGpsCompass(const VulkanContext& ctx);
     static Mesh createFirstPersonO2Mask(const VulkanContext& ctx);
     static Mesh createFirstPersonTelescopeTube(const VulkanContext& ctx);
+    // RFE 0.9.4: Articulated 3D High-Altitude Birds (Alpine Chough & Himalayan Bearded Vulture)
+    static Mesh createBirdBody(const VulkanContext& ctx, bool isVulture);
+    static Mesh createBirdWing(const VulkanContext& ctx, bool leftWing, bool isVulture);
 
 private:
     Buffer vbo_;

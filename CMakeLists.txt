@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(RocollyFoxyEngine VERSION 0.9.3 LANGUAGES CXX)
+project(RocollyFoxyEngine VERSION 0.9.4 LANGUAGES CXX)
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
@@ -67,6 +67,7 @@ add_library(rfe_engine STATIC
     src/Config.cpp
     src/ClimberSystem.cpp
     src/RescueHelicopter.cpp
+    src/WildlifeSystem.cpp
 )
 add_library(rfe::engine ALIAS rfe_engine)
 add_library(RFE::rfe_engine ALIAS rfe_engine)
@@ -89,7 +90,7 @@ target_compile_definitions(rfe_engine PUBLIC
     GLM_FORCE_DEPTH_ZERO_TO_ONE
     RFE_VERSION_MAJOR=0
     RFE_VERSION_MINOR=9
-    RFE_VERSION_PATCH=3
+    RFE_VERSION_PATCH=4
     RFE_SLANGC_PATH="${SLANGC_EXECUTABLE}"
     $<BUILD_INTERFACE:RFE_ENGINE_SHADER_DIR="${RFE_SHADER_INCLUDE_DIR}">
     $<INSTALL_INTERFACE:RFE_ENGINE_SHADER_DIR="${CMAKE_INSTALL_FULL_DATADIR}/rfe/shaders">

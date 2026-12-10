@@ -1266,4 +1266,88 @@ Mesh Mesh::createFirstPersonTelescopeTube(const VulkanContext& ctx) {
     return m;
 }
 
+Mesh Mesh::createBirdBody(const VulkanContext& ctx, bool isVulture) {
+    std::vector<MeshVertex> verts;
+    std::vector<uint32_t> indices;
+
+    // Local +Z = forward, +Y = up, +X = right
+    const float sc = isVulture ? 1.0f : 0.42f;
+
+    // Aerodynamic tapered fuselage (chest -> belly -> tail root) + neck & head + hooked/pointed beak
+    addTubeSegment(verts, indices, {0.0f, -0.02f * sc, -0.45f * sc}, {0.0f, 0.02f * sc, 0.32f * sc}, 0.14f * sc, 8);
+    addTubeSegment(verts, indices, {0.0f, 0.02f * sc, 0.30f * sc},  {0.0f, 0.07f * sc, 0.56f * sc}, 0.095f * sc, 8);
+    // Head + beak (long pointed yellow beak for Alpine Chough, curved raptor beak for Lammergeier)
+    addTubeSegment(verts, indices, {0.0f, 0.07f * sc, 0.54f * sc},  {0.0f, 0.06f * sc, 0.72f * sc}, 0.072f * sc, 7);
+    addTubeSegment(verts, indices, {0.0f, 0.06f * sc, 0.70f * sc},
+                   {0.0f, (isVulture ? 0.01f : 0.04f) * sc, (isVulture ? 0.86f : 0.92f) * sc},
+                   0.028f * sc, 6);
+
+    // Wedge / diamond tail (signature diamond wedge tail for Bearded Vulture, flared fan tail for Alpine Chough)
+    float tailW = (isVulture ? 0.24f : 0.20f) * sc;
+    float tailMidZ = -0.78f * sc;
+    float tailTipZ = (isVulture ? -1.16f : -0.92f) * sc;
+    glm::vec3 tRootL(-0.07f * sc, 0.01f * sc, -0.38f * sc);
+    glm::vec3 tRootR( 0.07f * sc, 0.01f * sc, -0.38f * sc);
+    glm::vec3 tMidL(-tailW, 0.02f * sc, tailMidZ);
+    glm::vec3 tMidR( tailW, 0.02f * sc, tailMidZ);
+    glm::vec3 tTipL(-tailW * (isVulture ? 0.18f : 0.82f), 0.01f * sc, tailTipZ);
+    glm::vec3 tTipR( tailW * (isVulture ? 0.18f : 0.82f), 0.01f * sc, tailTipZ);
+
+    // Double-sided tail plane so visible from both above and below when soaring overhead
+    addQuad(verts, indices, tRootL, tRootR, tMidR, tMidL, {0,0}, {1,0}, {1,1}, {0,1}, false);
+    addQuad(verts, indices, tMidL, tMidR, tRootR, tRootL, {0,0}, {1,0}, {1,1}, {0,1}, false);
+    addQuad(verts, indices, tMidL, tMidR, tTipR, tTipL, {0,0}, {1,0}, {1,1}, {0,1}, false);
+    addQuad(verts, indices, tTipL, tTipR, tMidR, tMidL, {0,0}, {1,0}, {1,1}, {0,1}, false);
+
+    computeFlatNormals(verts, indices);
+    Mesh m;
+    m.upload(ctx, verts, indices);
+    return m;
+}
+
+Mesh Mesh::createBirdWing(const VulkanContext& ctx, bool leftWing, bool isVulture) {
+    std::vector<MeshVertex> verts;
+    std::vector<uint32_t> indices;
+
+    // Wing pivoted at shoulder (0,0,0), extending along +X (right) or -X (left)
+    const float sgn = leftWing ? -1.0f : 1.0f;
+    const float halfSpan = isVulture ? 1.48f : 0.44f; // ~2.96m wingspan Lammergeier, ~0.88m Alpine Chough
+    const float chordRoot = isVulture ? 0.46f : 0.19f;
+    const float chordMid  = isVulture ? 0.42f : 0.16f;
+    const float chordTip  = isVulture ? 0.16f : 0.07f;
+
+    // Inner wing (shoulder -> elbow/wrist, slight forward sweep & cambered arch)
+    glm::vec3 rLead(0.0f, 0.02f,  chordRoot * 0.55f);
+    glm::vec3 rTrail(0.0f, -0.01f, -chordRoot * 0.45f);
+    glm::vec3 mLead(sgn * halfSpan * 0.52f, 0.055f * halfSpan, chordMid * 0.62f);
+    glm::vec3 mTrail(sgn * halfSpan * 0.52f, 0.020f * halfSpan, -chordMid * 0.48f);
+    // Outer wing (wrist -> swept primary wingtip, upturned soaring feather tip)
+    glm::vec3 tLead(sgn * halfSpan, 0.095f * halfSpan, chordTip * 0.25f - 0.14f * halfSpan);
+    glm::vec3 tTrail(sgn * halfSpan, 0.065f * halfSpan, -chordTip * 0.75f - 0.18f * halfSpan);
+
+    // Double-sided cambered airfoil quads (crisp silhouette from valley floor looking up!)
+    addQuad(verts, indices, rLead, mLead, mTrail, rTrail, {0,0}, {0.5f,0}, {0.5f,1}, {0,1}, false);
+    addQuad(verts, indices, rTrail, mTrail, mLead, rLead, {0,1}, {0.5f,1}, {0.5f,0}, {0,0}, false);
+    addQuad(verts, indices, mLead, tLead, tTrail, mTrail, {0.5f,0}, {1,0}, {1,1}, {0.5f,1}, false);
+    addQuad(verts, indices, mTrail, tTrail, tLead, mLead, {0.5f,1}, {1,1}, {1,0}, {0.5f,0}, false);
+
+    // Slotted primary wingtip feathers for realistic soaring eagle / chough silhouette
+    const int kPrimaries = isVulture ? 4 : 3;
+    for (int p = 0; p < kPrimaries; ++p) {
+        float frac = static_cast<float>(p) / static_cast<float>(kPrimaries);
+        glm::vec3 baseA = glm::mix(tLead, tTrail, frac * 0.75f);
+        glm::vec3 baseB = glm::mix(tLead, tTrail, frac * 0.75f + 0.16f);
+        float ext = halfSpan * (isVulture ? 0.16f : 0.14f) * (1.0f - frac * 0.28f);
+        glm::vec3 tipA = baseA + glm::vec3(sgn * ext, 0.055f * ext, -0.32f * ext);
+        glm::vec3 tipB = baseB + glm::vec3(sgn * ext * 0.92f, 0.045f * ext, -0.38f * ext);
+        addQuad(verts, indices, baseA, tipA, tipB, baseB, {0,0}, {1,0}, {1,1}, {0,1}, false);
+        addQuad(verts, indices, baseB, tipB, tipA, baseA, {0,1}, {1,1}, {1,0}, {0,0}, false);
+    }
+
+    computeFlatNormals(verts, indices);
+    Mesh m;
+    m.upload(ctx, verts, indices);
+    return m;
+}
+
 } // namespace rfe

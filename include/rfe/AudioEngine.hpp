@@ -58,6 +58,9 @@ public:
     // RFE 0.9.1: 3D Alpine Rescue Helicopter Rotor with real OpenAL Doppler velocity & mountain reverb
     void setHelicopterAudio(const glm::vec3& worldPos, const glm::vec3& velocityMs, bool active);
 
+    // RFE 0.9.4: 3D Alpine Chough & Himalayan Bearded Vulture valley calls (with Doppler & EFX echo)
+    void triggerBirdCallAt(const glm::vec3& worldPos, const glm::vec3& velocityMs, bool isVulture);
+
     // 3D positional one-shot sound triggers
     void triggerFootstepAt(const glm::vec3& worldPos, SurfaceMaterial mat = SurfaceMaterial::Snow);
     void triggerIceAxeAt(const glm::vec3& worldPos);
@@ -142,6 +145,8 @@ private:
     uint32_t bufO2Mask_ = 0;
     uint32_t bufThermos_ = 0;
     uint32_t bufHeliRotor_ = 0;
+    uint32_t bufChoughCall_ = 0;
+    uint32_t bufVultureCall_ = 0;
 
     // Continuous 3D / relative OpenAL sources
     uint32_t srcWind3D_ = 0;
@@ -160,6 +165,7 @@ private:
     uint32_t srcEventB_ = 0;
     bool useEventB_ = false;
     uint32_t srcGear_ = 0;
+    uint32_t srcBird_ = 0;
 
     // Persistent 3D world-space camp tent emitters + emergency beacons + per-camp occlusion filters
     std::vector<uint32_t> campSources_;
