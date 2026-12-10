@@ -269,6 +269,18 @@ bool HudRenderer::init(const VulkanContext& ctx, const Texture2D& minimapTex, co
     return res == VK_SUCCESS;
 }
 
+void HudRenderer::updateMinimapTexture(const VulkanContext& ctx, const Texture2D& minimapTex) {
+    if (!minimapDescSet_ || !minimapTex.view || !minimapTex.sampler) return;
+    VkDescriptorImageInfo mInfo{minimapTex.sampler, minimapTex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkWriteDescriptorSet wm{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    wm.dstSet = minimapDescSet_;
+    wm.dstBinding = 0;
+    wm.descriptorCount = 1;
+    wm.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    wm.pImageInfo = &mInfo;
+    vkUpdateDescriptorSets(ctx.device(), 1, &wm, 0, nullptr);
+}
+
 void HudRenderer::destroy(const VulkanContext& ctx) {
     if (pipeline_) { vkDestroyPipeline(ctx.device(), pipeline_, nullptr); pipeline_ = VK_NULL_HANDLE; }
     if (pipeLayout_) { vkDestroyPipelineLayout(ctx.device(), pipeLayout_, nullptr); pipeLayout_ = VK_NULL_HANDLE; }

@@ -1,7 +1,7 @@
 #pragma once
 
 #define RFE_ENGINE_NAME    "Rocolly Foxy Engine"
-#define RFE_VERSION_STRING "0.8.7-beta"
+#define RFE_VERSION_STRING "0.8.8-beta"
 
 #include "rfe/Logger.hpp"
 #include "rfe/Window.hpp"
@@ -22,3 +22,4 @@
 #include "rfe/Plugin.hpp"
 #include "rfe/DebugUI.hpp"
 #include "rfe/Gamepad.hpp"
+#include "rfe/Config.hpp"

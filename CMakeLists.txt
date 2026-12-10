@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(RocollyFoxyEngine VERSION 0.8.7 LANGUAGES CXX)
+project(RocollyFoxyEngine VERSION 0.8.8 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -59,6 +59,7 @@ add_library(rfe_engine STATIC
     src/Plugin.cpp
     src/DebugUI.cpp
     src/Gamepad.cpp
+    src/Config.cpp
 )
 add_library(rfe::engine ALIAS rfe_engine)
 
@@ -78,7 +79,7 @@ target_compile_definitions(rfe_engine PUBLIC
     GLM_FORCE_DEPTH_ZERO_TO_ONE
     RFE_VERSION_MAJOR=0
     RFE_VERSION_MINOR=8
-    RFE_VERSION_PATCH=7
+    RFE_VERSION_PATCH=8
     RFE_SLANGC_PATH="${SLANGC_EXECUTABLE}"
     RFE_ENGINE_SHADER_DIR="${RFE_SHADER_INCLUDE_DIR}"
 )

@@ -6,6 +6,16 @@
 
 namespace rfe {
 
+// RFE 0.8.8: Multi-Mountain World Loader (5 iconic real-world peaks)
+enum class MountainId : int {
+    Everest = 0,
+    K2 = 1,
+    Matterhorn = 2,
+    MontBlanc = 3,
+    Zugspitze = 4,
+    Count = 5
+};
+
 struct Landmark {
     std::string name;
     float lat;
@@ -53,6 +63,18 @@ public:
     ~Terrain() = default;
 
     bool loadFromTerrarium(const VulkanContext& ctx, const std::string& pngPath);
+    // RFE 0.8.8: Multi-Mountain World Loader (Mt. Everest, K2, Matterhorn, Mont Blanc, Zugspitze)
+    bool loadMountain(const VulkanContext& ctx, MountainId id,
+                      const std::string& everestPngPath = "assets/terrain/everest_terrarium.png");
+    static MountainId parseMountainId(const std::string& idStr);
+    static const char* mountainIdString(MountainId id);
+    static const char* mountainDisplayName(MountainId id);
+
+    MountainId mountainId() const { return mountainId_; }
+    const char* mountainName() const { return mountainDisplayName(mountainId_); }
+    double refLat() const { return refLat_; }
+    double refLon() const { return refLon_; }
+
     void destroy(const VulkanContext& ctx);
     void draw(VkCommandBuffer cmd, const glm::mat4& viewProj) const;
     // RFE 0.7.0: CDLOD Dynamic Quadtree Draw (<1m vertex detail near camera, coarse in distance)
@@ -97,6 +119,10 @@ private:
     float originPy_ = 476.2f;
     float minElev_ = 3400.0f;
     float maxElev_ = 8848.86f;
+    MountainId mountainId_ = MountainId::Everest;
+    double refLat_ = 27.9881;
+    double refLon_ = 86.9250;
+    bool useWebMercatorTiles_ = true;
 
     std::vector<float> heights_;
     std::vector<float> meshGridHeights_;
@@ -133,6 +159,7 @@ private:
     void initLandmarks();
     void initKhumbuCrevasses();
     void initGlacialLakes();
+    void initMountainFeatures(MountainId id);
     float microDetail(float x, float z, float demH) const;
 };
 

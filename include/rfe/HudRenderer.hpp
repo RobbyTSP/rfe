@@ -18,6 +18,7 @@ public:
     ~HudRenderer() = default;
 
     bool init(const VulkanContext& ctx, const Texture2D& minimapTex, const std::string& shaderDir);
+    void updateMinimapTexture(const VulkanContext& ctx, const Texture2D& minimapTex);
     void destroy(const VulkanContext& ctx);
 
     void begin(uint32_t screenW, uint32_t screenH, float uiScale = 1.0f);

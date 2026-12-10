@@ -91,6 +91,10 @@ bool Terrain::loadFromTerrarium(const VulkanContext& ctx, const std::string& png
     landmarks_.clear();
     crevasses_.clear();
     lakes_.clear();
+    mountainId_ = MountainId::Everest;
+    refLat_ = kEverestLat;
+    refLon_ = kEverestLon;
+    useWebMercatorTiles_ = true;
     int channels = 0;
     unsigned char* data = stbi_load(pngPath.c_str(), &width_, &height_, &channels, 3);
     if (!data || width_ < 4 || height_ < 4) {
@@ -140,6 +144,241 @@ bool Terrain::loadFromTerrarium(const VulkanContext& ctx, const std::string& png
     buildMinimapTexture(ctx);
     buildHeightmapTexture(ctx);
     return true;
+}
+
+MountainId Terrain::parseMountainId(const std::string& idStr) {
+    std::string l = idStr;
+    for (char& c : l) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (l == "k2" || l == "chhogori") return MountainId::K2;
+    if (l == "matterhorn" || l == "cervino") return MountainId::Matterhorn;
+    if (l == "mont_blanc" || l == "montblanc" || l == "mont-blanc") return MountainId::MontBlanc;
+    if (l == "zugspitze") return MountainId::Zugspitze;
+    return MountainId::Everest;
+}
+
+const char* Terrain::mountainIdString(MountainId id) {
+    switch (id) {
+        case MountainId::Everest:    return "everest";
+        case MountainId::K2:         return "k2";
+        case MountainId::Matterhorn: return "matterhorn";
+        case MountainId::MontBlanc:  return "mont_blanc";
+        case MountainId::Zugspitze:  return "zugspitze";
+        default:                     return "everest";
+    }
+}
+
+const char* Terrain::mountainDisplayName(MountainId id) {
+    switch (id) {
+        case MountainId::Everest:    return "MT. EVEREST (8,849m)";
+        case MountainId::K2:         return "K2 / CHHOGORI (8,611m)";
+        case MountainId::Matterhorn: return "MATTERHORN (4,478m)";
+        case MountainId::MontBlanc:  return "MONT BLANC (4,808m)";
+        case MountainId::Zugspitze:  return "ZUGSPITZE (2,962m)";
+        default:                     return "MT. EVEREST (8,849m)";
+    }
+}
+
+namespace {
+float fbmRidged2D(float x, float z, int octaves) {
+    float sum = 0.0f, amp = 0.55f, freq = 1.0f, norm = 0.0f;
+    for (int i = 0; i < octaves; ++i) {
+        float n = valueNoise(x * freq + static_cast<float>(i) * 19.3f, z * freq - static_cast<float>(i) * 11.7f);
+        float r = 1.0f - std::abs(n * 2.0f - 1.0f);
+        sum += (r * r) * amp;
+        norm += amp;
+        freq *= 2.07f;
+        amp *= 0.48f;
+    }
+    return (norm > 1e-5f) ? (sum / norm) : 0.0f;
+}
+} // namespace
+
+bool Terrain::loadMountain(const VulkanContext& ctx, MountainId id, const std::string& everestPngPath) {
+    if (id == MountainId::Everest) {
+        return loadFromTerrarium(ctx, everestPngPath);
+    }
+
+    // RFE 0.8.8: High-resolution 1024x1024 geologically sculpted DEM for K2, Matterhorn, Mont Blanc & Zugspitze
+    destroy(ctx);
+    landmarks_.clear();
+    crevasses_.clear();
+    lakes_.clear();
+    mountainId_ = id;
+    useWebMercatorTiles_ = false;
+
+    struct PeakSpec {
+        double lat, lon;
+        float baseElev, summitElev, worldKm;
+        float sharpExp, ridgeCount, ridgeWeight, flankNoise, seedOff;
+    };
+    PeakSpec sp{};
+    switch (id) {
+        case MountainId::K2:
+            sp = {35.8808, 76.5155, 4250.0f, 8611.0f, 26.0f, 1.38f, 3.0f, 0.28f, 640.0f, 11.0f};
+            break;
+        case MountainId::Matterhorn:
+            // Iconic 4-faced pyramidal horn (Hornli, Lion, Zmutt, Furggen ridges)
+            sp = {45.9763, 7.6586, 1620.0f, 4478.0f, 16.0f, 1.65f, 4.0f, 0.36f, 380.0f, 37.0f};
+            break;
+        case MountainId::MontBlanc:
+            // Broad glaciated snow dome + sweeping Bosses & Bionnassay ridges
+            sp = {45.8326, 6.8652, 1380.0f, 4808.0f, 20.0f, 1.12f, 3.0f, 0.22f, 460.0f, 73.0f};
+            break;
+        case MountainId::Zugspitze:
+        default:
+            // Dramatic Wetterstein limestone massif + Hollentalferner & Eibsee basin
+            sp = {47.4211, 10.9854, 960.0f, 2962.0f, 14.0f, 1.24f, 2.0f, 0.32f, 310.0f, 129.0f};
+            break;
+    }
+
+    refLat_ = sp.lat;
+    refLon_ = sp.lon;
+    width_ = 1024;
+    height_ = 1024;
+    worldSize_ = sp.worldKm * 1000.0f;
+    metersPerPixel_ = worldSize_ / static_cast<float>(width_);
+    originPx_ = 512.0f;
+    originPy_ = 512.0f;
+
+    heights_.resize(static_cast<size_t>(width_) * height_);
+    minElev_ = 99999.0f;
+    maxElev_ = -99999.0f;
+    float relief = sp.summitElev - sp.baseElev;
+    float halfW = worldSize_ * 0.5f;
+
+    for (int py = 0; py < height_; ++py) {
+        float wz = (static_cast<float>(py) - originPy_) * metersPerPixel_;
+        for (int px = 0; px < width_; ++px) {
+            float wx = (static_cast<float>(px) - originPx_) * metersPerPixel_;
+            float nx = wx / halfW; // -1..+1
+            float nz = wz / halfW;
+            float r = std::sqrt(nx * nx + nz * nz);
+            float ang = std::atan2(nz, nx);
+
+            // Iconic arête ridges radiating from summit
+            float ridgeWave = std::pow(std::abs(std::cos(ang * sp.ridgeCount * 0.5f + 0.35f)), 2.2f);
+            float mainCone = std::exp(-std::pow(r * 2.15f, sp.sharpExp));
+            float ridgeLift = std::exp(-r * 1.45f) * ridgeWave * sp.ridgeWeight;
+
+            // Secondary neighboring massif peaks around the range
+            float sub1 = std::exp(-((nx + 0.42f) * (nx + 0.42f) + (nz - 0.28f) * (nz - 0.28f)) * 9.0f) * 0.58f;
+            float sub2 = std::exp(-((nx - 0.38f) * (nx - 0.38f) + (nz + 0.36f) * (nz + 0.36f)) * 8.5f) * 0.52f;
+            float valleyCarve = std::exp(-((nx - 0.05f) * (nx - 0.05f) * 14.0f + (nz - 0.46f) * (nz - 0.46f) * 5.0f)) * 0.24f;
+
+            // Multi-octave alpine ridged fractal detail
+            float fbm = fbmRidged2D(nx * 3.8f + sp.seedOff, nz * 3.8f - sp.seedOff, 5);
+            float detail = (fbm - 0.36f) * sp.flankNoise * std::clamp(0.25f + r * 1.6f, 0.25f, 1.35f);
+
+            float h = sp.baseElev + relief * std::clamp(mainCone + ridgeLift + sub1 + sub2 - valleyCarve, 0.0f, 1.0f) + detail;
+            // Pin exact real summit altitude at center (0,0)
+            float summitPin = std::exp(-(r * r) * 380.0f);
+            h = h + (sp.summitElev - h) * summitPin;
+
+            heights_[static_cast<size_t>(py) * width_ + px] = h;
+            minElev_ = std::min(minElev_, h);
+            maxElev_ = std::max(maxElev_, h);
+        }
+    }
+
+    RFE_LOG("Terrain", "Generated 1024x1024 Multi-Mountain DEM: %s (%.1f km^2 | Elev: %.0fm .. %.0fm)",
+            mountainDisplayName(id), (worldSize_ * worldSize_) / 1e6f, minElev_, maxElev_);
+
+    initMountainFeatures(id);
+    buildChunks(ctx);
+    buildCdlodResources(ctx);
+    buildMinimapTexture(ctx);
+    buildHeightmapTexture(ctx);
+    return true;
+}
+
+void Terrain::initMountainFeatures(MountainId id) {
+    struct RawLm { const char* name; float wx, wz; float realElev; bool isCamp; };
+    std::vector<RawLm> raw;
+    float s = worldSize_ * 0.0001f; // scale factor relative to ~10km
+
+    switch (id) {
+        case MountainId::K2:
+            raw = {
+                {"K2 SUMMIT",            0.0f,         0.0f,        8611.0f, false},
+                {"CAMP IV (SHOULDER)",   420.0f,       740.0f,      7680.0f, true},
+                {"CAMP III (PYRAMID)",   880.0f,       1520.0f,     7280.0f, true},
+                {"CAMP II (CHIMNEY)",    1380.0f,      2350.0f,     6700.0f, true},
+                {"CAMP I (ABRUZZI)",     1950.0f,      3220.0f,     6065.0f, true},
+                {"K2 BASE CAMP",         2650.0f,      4250.0f,     5150.0f, true},
+                {"BROAD PEAK VIEW",     -2800.0f,      2100.0f,     8051.0f, false}
+            };
+            break;
+        case MountainId::Matterhorn:
+            raw = {
+                {"MATTERHORN SUMMIT",    0.0f,         0.0f,        4478.0f, false},
+                {"SOLVAY HUT",           360.0f,       520.0f,      4003.0f, true},
+                {"UPPER HORNLI RIDGE",   760.0f,       1040.0f,     3720.0f, true},
+                {"HORNLI HUT (CAMP II)", 1220.0f,      1640.0f,     3260.0f, true},
+                {"SCHWARZSEE (CAMP I)",  1820.0f,      2420.0f,     2583.0f, true},
+                {"ZERMATT BASE CAMP",    2450.0f,      3280.0f,     1980.0f, true},
+                {"DENT BLANCHE RIDGE",  -2100.0f,      1400.0f,     4357.0f, false}
+            };
+            break;
+        case MountainId::MontBlanc:
+            raw = {
+                {"MONT BLANC SUMMIT",    0.0f,         0.0f,        4808.0f, false},
+                {"VALLOT SHELTER",       440.0f,       620.0f,      4362.0f, true},
+                {"GOUTER HUT",           1020.0f,      1450.0f,     3835.0f, true},
+                {"TETE ROUSSE CAMP",     1680.0f,      2320.0f,     3167.0f, true},
+                {"NID D'AIGLE",          2280.0f,      3150.0f,     2372.0f, true},
+                {"CHAMONIX BASE CAMP",   2950.0f,      4050.0f,     1620.0f, true},
+                {"AIGUILLE DU MIDI",    -1950.0f,      1550.0f,     3842.0f, false}
+            };
+            break;
+        case MountainId::Zugspitze:
+        default:
+            raw = {
+                {"ZUGSPITZE SUMMIT",     0.0f,         0.0f,        2962.0f, false},
+                {"MUNCHNER HAUS",        220.0f,       340.0f,      2959.0f, true},
+                {"SONNALPIN GLACIER",    680.0f,       960.0f,      2576.0f, true},
+                {"KNORRHUTTE",           1240.0f,      1720.0f,     2052.0f, true},
+                {"REINTALANGER HUT",     1840.0f,      2520.0f,     1369.0f, true},
+                {"EIBSEE BASE CAMP",     2380.0f,      3220.0f,     1020.0f, true},
+                {"ALPSPITZ RIDGE",      -1750.0f,      1180.0f,     2628.0f, false}
+            };
+            break;
+    }
+    (void)s;
+
+    for (const auto& r : raw) {
+        float lat = 0.0f, lon = 0.0f;
+        worldToLatLon(r.wx, r.wz, lat, lon);
+        float y = sampleHeight(r.wx, r.wz);
+        landmarks_.push_back({r.name, lat, lon, r.wx, y, r.wz, r.realElev, r.isCamp});
+    }
+
+    // Add 10 glacier crevasses along the Base Camp -> Camp I glacier approach
+    if (landmarks_.size() >= 6) {
+        glm::vec2 pBase(landmarks_[5].x, landmarks_[5].z);
+        glm::vec2 pC1(landmarks_[4].x, landmarks_[4].z);
+        glm::vec2 axis = glm::normalize(pC1 - pBase);
+        glm::vec2 perp(-axis.y, axis.x);
+        for (int i = 0; i < 10; ++i) {
+            float t = 0.18f + 0.65f * (static_cast<float>(i) / 9.0f);
+            glm::vec2 c = glm::mix(pBase, pC1, t) + perp * ((i & 1) ? 18.0f : -16.0f);
+            Crevasse cr{};
+            cr.centerXZ = c;
+            cr.dirXZ = perp;
+            cr.halfLen = 14.0f + static_cast<float>(i % 3) * 4.0f;
+            cr.halfWidth = 1.6f + static_cast<float>(i % 2) * 0.5f;
+            cr.depth = 14.0f;
+            cr.hasLadder = (i % 2 == 0);
+            cr.hasSnowBridge = !cr.hasLadder;
+            cr.brittleBridge = (i % 4 == 3);
+            cr.bridgeOffset = ((i & 1) ? 1.5f : -1.5f);
+            crevasses_.push_back(cr);
+        }
+
+        // Add a scenic frozen alpine glacial lake near Base Camp
+        glm::vec2 lkCenter = pBase + glm::vec2(-165.0f, 125.0f);
+        float lkElev = sampleDemHeight(lkCenter.x, lkCenter.y) - 0.5f;
+        lakes_.push_back({lkCenter, 78.0f, 52.0f, lkElev, 0.42f});
+    }
 }
 
 float Terrain::microDetail(float x, float z, float demH) const {
@@ -261,6 +500,14 @@ float Terrain::sampleSlopeDeg(float x, float z) const {
 }
 
 void Terrain::worldToLatLon(float x, float z, float& outLat, float& outLon) const {
+    if (!useWebMercatorTiles_) {
+        double dLat = -static_cast<double>(z) / 111320.0;
+        double cosLat = std::max(0.15, std::cos(refLat_ * kPi / 180.0));
+        double dLon = static_cast<double>(x) / (111320.0 * cosLat);
+        outLat = static_cast<float>(refLat_ + dLat);
+        outLon = static_cast<float>(refLon_ + dLon);
+        return;
+    }
     double px = originPx_ + x / metersPerPixel_;
     double py = originPy_ + z / metersPerPixel_;
     double nTiles = static_cast<double>(1 << kTileZ);
@@ -272,6 +519,12 @@ void Terrain::worldToLatLon(float x, float z, float& outLat, float& outLon) cons
 }
 
 glm::vec2 Terrain::latLonToWorld(float lat, float lon) const {
+    if (!useWebMercatorTiles_) {
+        double cosLat = std::max(0.15, std::cos(refLat_ * kPi / 180.0));
+        float wx = static_cast<float>((static_cast<double>(lon) - refLon_) * 111320.0 * cosLat);
+        float wz = static_cast<float>(-(static_cast<double>(lat) - refLat_) * 111320.0);
+        return glm::vec2(wx, wz);
+    }
     double nTiles = static_cast<double>(1 << kTileZ);
     double tx = (lon + 180.0) / 360.0 * nTiles;
     double latRad = lat * kPi / 180.0;
