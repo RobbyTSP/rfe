@@ -20,7 +20,7 @@ public:
     bool init(const VulkanContext& ctx, const Texture2D& minimapTex, const std::string& shaderDir);
     void destroy(const VulkanContext& ctx);
 
-    void begin(uint32_t screenW, uint32_t screenH);
+    void begin(uint32_t screenW, uint32_t screenH, float uiScale = 1.0f);
     void drawRect(VkCommandBuffer cmd, float x, float y, float w, float h, const glm::vec4& color);
     void drawMinimap(VkCommandBuffer cmd, float x, float y, float w, float h, float alpha);
     void drawText(VkCommandBuffer cmd, const std::string& text, float x, float y, float scale, const glm::vec4& color);

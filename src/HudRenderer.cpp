@@ -279,9 +279,10 @@ void HudRenderer::destroy(const VulkanContext& ctx) {
     ctx.destroyTexture2D(fontAtlas_);
 }
 
-void HudRenderer::begin(uint32_t screenW, uint32_t screenH) {
+void HudRenderer::begin(uint32_t screenW, uint32_t screenH, float uiScale) {
     if (screenW == 0 || screenH == 0) return;
-    ortho_ = glm::ortho(0.0f, static_cast<float>(screenW), static_cast<float>(screenH), 0.0f);
+    float s = std::clamp(uiScale, 0.5f, 3.0f);
+    ortho_ = glm::ortho(0.0f, static_cast<float>(screenW) / s, static_cast<float>(screenH) / s, 0.0f);
 }
 
 void HudRenderer::drawRect(VkCommandBuffer cmd, float x, float y, float w, float h, const glm::vec4& color) {

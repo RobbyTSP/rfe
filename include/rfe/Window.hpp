@@ -19,7 +19,7 @@ enum class Key : uint16_t {
     E, Q, F, G, H, J, K, L, M, N, P, T, V, C, B, R, X, U, I,
     Space, LShift, LCtrl, Tab, Escape,
     LeftBracket, RightBracket,
-    F3, F4, F5, F6, F7, F8,
+    F3, F4, F5, F6, F7, F8, F11,
     Num1, Num2, Num3, Num4, Num5, Num6,
     Count
 };
@@ -57,6 +57,18 @@ public:
     float mouseX() const { return mouseX_; }
     float mouseY() const { return mouseY_; }
 
+    // RFE 0.8.6: Native X11 Borderless Fullscreen [F11], HiDPI detection & EWMH window controls
+    void setFullscreen(bool fullscreen);
+    void toggleFullscreen() { setFullscreen(!fullscreen_); }
+    bool isFullscreen() const { return fullscreen_; }
+    void setTitle(const std::string& title);
+
+    float dpi() const { return dpi_; }
+    float dpiScale() const { return dpiScale_; }
+    uint32_t screenWidth() const { return screenW_; }
+    uint32_t screenHeight() const { return screenH_; }
+    const char* backendName() const { return "Native X11"; }
+
     uint32_t width() const { return width_; }
     uint32_t height() const { return height_; }
 
@@ -67,11 +79,23 @@ private:
     Display* display_ = nullptr;
     X11Window window_ = 0;
     Atom wmDelete_ = 0;
+    Atom netWmPing_ = 0;
+    Atom netWmState_ = 0;
+    Atom netWmStateFullscreen_ = 0;
+    Atom netWmName_ = 0;
+    Atom utf8String_ = 0;
     Cursor hiddenCursor_ = 0;
     int xiOpcode_ = -1;
 
     uint32_t width_ = 1440;
     uint32_t height_ = 900;
+    uint32_t windowedW_ = 1440;
+    uint32_t windowedH_ = 900;
+    uint32_t screenW_ = 1920;
+    uint32_t screenH_ = 1080;
+    float dpi_ = 96.0f;
+    float dpiScale_ = 1.0f;
+    bool fullscreen_ = false;
     bool mouseCaptured_ = false;
     bool hasFocus_ = true;
     bool keys_[static_cast<size_t>(Key::Count)]{};

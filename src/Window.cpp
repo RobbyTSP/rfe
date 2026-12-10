@@ -2,11 +2,16 @@
 #include "rfe/Logger.hpp"
 
 #include <X11/Xlib.h>
+#include <X11/Xatom.h>
 #include <X11/Xutil.h>
 #include <X11/keysym.h>
 #include <X11/extensions/XInput2.h>
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <unistd.h>
 
 namespace rfe {
 
@@ -51,6 +56,7 @@ Key keysymToRfeKey(KeySym ks) {
         case XK_F6:           return Key::F6;
         case XK_F7:           return Key::F7;
         case XK_F8:           return Key::F8;
+        case XK_F11:          return Key::F11;
         case XK_1:            return Key::Num1;
         case XK_2:            return Key::Num2;
         case XK_3:            return Key::Num3;
@@ -70,6 +76,9 @@ Window::~Window() {
 bool Window::init(const std::string& title, uint32_t width, uint32_t height) {
     width_ = width;
     height_ = height;
+    windowedW_ = width;
+    windowedH_ = height;
+    fullscreen_ = false;
 
     display_ = XOpenDisplay(nullptr);
     if (!display_) {
@@ -79,6 +88,43 @@ bool Window::init(const std::string& title, uint32_t width, uint32_t height) {
 
     int screen = DefaultScreen(display_);
     ::Window root = RootWindow(display_, screen);
+    screenW_ = static_cast<uint32_t>(std::max(1, DisplayWidth(display_, screen)));
+    screenH_ = static_cast<uint32_t>(std::max(1, DisplayHeight(display_, screen)));
+
+    // RFE 0.8.6: Detect native X11 HiDPI scale via Xft.dpi (RESOURCE_MANAGER), GDK/QT hints, or physical monitor DPI
+    dpi_ = 96.0f;
+    bool foundDpi = false;
+    if (const char* rms = XResourceManagerString(display_)) {
+        const char* p = std::strstr(rms, "Xft.dpi:");
+        if (p) {
+            float parsed = std::strtof(p + 8, nullptr);
+            if (parsed >= 72.0f && parsed <= 384.0f) {
+                dpi_ = parsed;
+                foundDpi = true;
+            }
+        }
+    }
+    if (!foundDpi) {
+        const char* envScale = std::getenv("GDK_SCALE");
+        if (!envScale) envScale = std::getenv("QT_SCALE_FACTOR");
+        if (envScale) {
+            float sc = std::strtof(envScale, nullptr);
+            if (sc >= 1.0f && sc <= 3.0f) {
+                dpi_ = sc * 96.0f;
+                foundDpi = true;
+            }
+        }
+    }
+    if (!foundDpi) {
+        int mmW = DisplayWidthMM(display_, screen);
+        if (mmW > 40) {
+            float physDpi = static_cast<float>(screenW_) * 25.4f / static_cast<float>(mmW);
+            if (physDpi >= 130.0f && physDpi <= 320.0f) {
+                dpi_ = physDpi;
+            }
+        }
+    }
+    dpiScale_ = std::clamp(std::round((dpi_ / 96.0f) * 4.0f) * 0.25f, 1.0f, 2.5f);
 
     XSetWindowAttributes swa{};
     swa.background_pixel = BlackPixel(display_, screen);
@@ -99,10 +145,30 @@ bool Window::init(const std::string& title, uint32_t width, uint32_t height) {
         return false;
     }
 
-    XStoreName(display_, window_, title.c_str());
-
+    // EWMH atoms for Borderless Fullscreen [F11], UTF-8 title, WM_CLASS & _NET_WM_PING responsiveness
     wmDelete_ = XInternAtom(display_, "WM_DELETE_WINDOW", False);
-    XSetWMProtocols(display_, window_, &wmDelete_, 1);
+    netWmPing_ = XInternAtom(display_, "_NET_WM_PING", False);
+    netWmState_ = XInternAtom(display_, "_NET_WM_STATE", False);
+    netWmStateFullscreen_ = XInternAtom(display_, "_NET_WM_STATE_FULLSCREEN", False);
+    netWmName_ = XInternAtom(display_, "_NET_WM_NAME", False);
+    utf8String_ = XInternAtom(display_, "UTF8_STRING", False);
+
+    Atom protocols[2] = {wmDelete_, netWmPing_};
+    XSetWMProtocols(display_, window_, protocols, 2);
+
+    XClassHint classHint{};
+    char resName[] = "rfe_app";
+    char resClass[] = "RocollyFoxyEngine";
+    classHint.res_name = resName;
+    classHint.res_class = resClass;
+    XSetClassHint(display_, window_, &classHint);
+
+    Atom netWmPid = XInternAtom(display_, "_NET_WM_PID", False);
+    uint32_t pidVal = static_cast<uint32_t>(getpid());
+    XChangeProperty(display_, window_, netWmPid, XA_CARDINAL, 32, PropModeReplace,
+                    reinterpret_cast<const unsigned char*>(&pidVal), 1);
+
+    setTitle(title);
 
     // Create 1x1 invisible cursor for captured FPS mouse mode
     char zero = 0;
@@ -125,7 +191,8 @@ bool Window::init(const std::string& title, uint32_t width, uint32_t height) {
             mask.mask = maskBytes;
             XISetMask(maskBytes, XI_RawMotion);
             XISelectEvents(display_, root, &mask, 1);
-            RFE_LOG("Window", "Native X11 + XInput2 (%d.%d) raw mouse initialized (%ux%u)", major, minor, width_, height_);
+            RFE_LOG("Window", "Native X11 + XInput2 (%d.%d) raw mouse initialized (%ux%u | screen %ux%u | DPI %.0f %.2fx)",
+                    major, minor, width_, height_, screenW_, screenH_, dpi_, dpiScale_);
         } else {
             xiOpcode_ = -1;
         }
@@ -152,6 +219,49 @@ void Window::shutdown() {
         XCloseDisplay(display_);
         display_ = nullptr;
     }
+}
+
+void Window::setTitle(const std::string& title) {
+    if (!display_ || !window_) return;
+    XStoreName(display_, window_, title.c_str());
+    if (netWmName_ && utf8String_) {
+        XChangeProperty(display_, window_, netWmName_, utf8String_, 8, PropModeReplace,
+                        reinterpret_cast<const unsigned char*>(title.c_str()),
+                        static_cast<int>(title.size()));
+    }
+    XFlush(display_);
+}
+
+void Window::setFullscreen(bool fullscreen) {
+    if (!display_ || !window_) return;
+    if (fullscreen_ == fullscreen) return;
+
+    if (fullscreen) {
+        windowedW_ = width_;
+        windowedH_ = height_;
+    }
+    fullscreen_ = fullscreen;
+
+    int screen = DefaultScreen(display_);
+    ::Window root = RootWindow(display_, screen);
+    if (netWmState_ && netWmStateFullscreen_) {
+        XEvent xev{};
+        xev.xclient.type = ClientMessage;
+        xev.xclient.window = window_;
+        xev.xclient.message_type = netWmState_;
+        xev.xclient.format = 32;
+        xev.xclient.data.l[0] = fullscreen ? 1L : 0L; // _NET_WM_STATE_ADD : _NET_WM_STATE_REMOVE
+        xev.xclient.data.l[1] = static_cast<long>(netWmStateFullscreen_);
+        xev.xclient.data.l[2] = 0L;
+        xev.xclient.data.l[3] = 1L; // normal application source
+        xev.xclient.data.l[4] = 0L;
+        XSendEvent(display_, root, False, SubstructureRedirectMask | SubstructureNotifyMask, &xev);
+    } else {
+        // Minimal WM fallback without EWMH support
+        XResizeWindow(display_, window_, fullscreen ? screenW_ : windowedW_, fullscreen ? screenH_ : windowedH_);
+    }
+    XFlush(display_);
+    RFE_LOG("Window", "Borderless Fullscreen %s (native X11 EWMH)", fullscreen ? "ENABLED" : "DISABLED");
 }
 
 void Window::setMouseCaptured(bool captured) {
@@ -208,6 +318,13 @@ void Window::pollEvents(WindowEvents& outEvents, const std::function<void(Key)>&
             case ClientMessage:
                 if (static_cast<Atom>(ev.xclient.data.l[0]) == wmDelete_) {
                     outEvents.quit = true;
+                } else if (netWmPing_ && static_cast<Atom>(ev.xclient.data.l[0]) == netWmPing_) {
+                    // Respond to EWMH _NET_WM_PING so Linux compositors always know RFE is responsive
+                    XEvent reply = ev;
+                    reply.xclient.window = RootWindow(display_, DefaultScreen(display_));
+                    XSendEvent(display_, reply.xclient.window, False,
+                               SubstructureNotifyMask | SubstructureRedirectMask, &reply);
+                    XFlush(display_);
                 }
                 break;
 
