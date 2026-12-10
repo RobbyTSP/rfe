@@ -1,11 +1,11 @@
 #pragma once
 
 // ============================================================================
-// RFE (Rocolly Foxy Engine) — Public Umbrella Header (Beta 0.9.5)
+// RFE (Rocolly Foxy Engine) — Public Umbrella Header (Beta 0.9.6)
 // ============================================================================
 #define RFE_ENGINE_NAME    "Rocolly Foxy Engine"
-#define RFE_VERSION_STRING "0.9.5-beta"
-#define RFE_API_LEVEL      905u
+#define RFE_VERSION_STRING "0.9.6-beta"
+#define RFE_API_LEVEL      906u
 
 #ifndef RFE_VERSION_MAJOR
 #define RFE_VERSION_MAJOR 0
@@ -14,7 +14,7 @@
 #define RFE_VERSION_MINOR 9
 #endif
 #ifndef RFE_VERSION_PATCH
-#define RFE_VERSION_PATCH 5
+#define RFE_VERSION_PATCH 6
 #endif
 
 #define RFE_VERSION_CHECK(maj, min, pat) \
@@ -45,6 +45,7 @@
 #include "rfe/ClimberSystem.hpp"
 #include "rfe/RescueHelicopter.hpp"
 #include "rfe/WildlifeSystem.hpp"
+#include "rfe/Benchmark.hpp"
 
 namespace rfe {
 

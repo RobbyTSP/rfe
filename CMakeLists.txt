@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(RocollyFoxyEngine VERSION 0.9.5 LANGUAGES CXX)
+project(RocollyFoxyEngine VERSION 0.9.6 LANGUAGES CXX)
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
@@ -90,7 +90,7 @@ target_compile_definitions(rfe_engine PUBLIC
     GLM_FORCE_DEPTH_ZERO_TO_ONE
     RFE_VERSION_MAJOR=0
     RFE_VERSION_MINOR=9
-    RFE_VERSION_PATCH=5
+    RFE_VERSION_PATCH=6
     RFE_SLANGC_PATH="${SLANGC_EXECUTABLE}"
     $<BUILD_INTERFACE:RFE_ENGINE_SHADER_DIR="${RFE_SHADER_INCLUDE_DIR}">
     $<INSTALL_INTERFACE:RFE_ENGINE_SHADER_DIR="${CMAKE_INSTALL_FULL_DATADIR}/rfe/shaders">
@@ -150,3 +150,33 @@ install(FILES
     "${CMAKE_CURRENT_BINARY_DIR}/RFEConfigVersion.cmake"
     DESTINATION "${RFE_INSTALL_CMAKEDIR}"
 )
+
+# ============================================================================
+# RFE Beta 0.9.6: Automated Headless Vulkan GPU Shader Regression & Benchmark Suite
+# ============================================================================
+option(RFE_BUILD_TESTS "Build RFE automated headless Vulkan GPU shader regression & benchmark suite" ON)
+if(RFE_BUILD_TESTS)
+    include(CTest)
+    set(RFE_PROBE_SPV_DIR "${CMAKE_CURRENT_BINARY_DIR}/test_shaders")
+    rfe_compile_slang_shaders(rfe_probe_shaders
+        ${RFE_PROBE_SPV_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/rfe_shader_probe.slang
+    )
+    add_executable(rfe_gpu_test_suite
+        tests/gpu_shader_regression.cpp
+    )
+    add_dependencies(rfe_gpu_test_suite rfe_probe_shaders)
+    target_include_directories(rfe_gpu_test_suite PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+        ${VULKAN_INCLUDE_DIRS}
+    )
+    target_link_libraries(rfe_gpu_test_suite PRIVATE ${VULKAN_LIBRARIES})
+    target_compile_options(rfe_gpu_test_suite PRIVATE -O3 -Wall -Wextra -Wno-unused-parameter)
+
+    add_test(NAME rfe_gpu_shader_regression
+        COMMAND $<TARGET_FILE:rfe_gpu_test_suite>
+            --probe-vert ${RFE_PROBE_SPV_DIR}/rfe_shader_probe_vert.spv
+            --probe-frag ${RFE_PROBE_SPV_DIR}/rfe_shader_probe_frag.spv
+            --bench-frames 120
+    )
+endif()
