@@ -547,6 +547,26 @@ bool AudioEngine::init() {
     bufFlareIgnite_  = createMonoBuffer(synthFlareIgnite(0xF1A2E061u), kSampleRate);
     bufO2Mask_       = createMonoBuffer(synthO2Mask(0x42424242u), kSampleRate);
     bufThermos_      = createMonoBuffer(synthThermos(0x77777777u), kSampleRate);
+    {
+        // RFE 0.9.1: Procedural 3-blade Alpine Rescue Helicopter (H125) rotor blade-slap + turbine whine (seamless 2.0s loop)
+        const int n = kSampleRate * 2;
+        std::vector<float> hbuf(n, 0.0f);
+        uint32_t seed = 0x4E11091u;
+        float lp = 0.0f;
+        for (int i = 0; i < n; ++i) {
+            float t = static_cast<float>(i) / static_cast<float>(kSampleRate);
+            float nz = xorshiftNoise(seed);
+            lp += 0.14f * (nz - lp);
+            // 18 Hz rhythmic 3-blade chop envelope (exact integer cycles in 2.0s for seamless loop!)
+            float bladeWave = 0.5f + 0.5f * std::sin(kTwoPi * 18.0f * t);
+            float slap = std::pow(bladeWave, 3.2f);
+            float thump = std::sin(kTwoPi * 36.0f * t) * slap * 0.52f;
+            float airChop = lp * (0.28f + 0.72f * slap) * 0.70f;
+            float turbine = (std::sin(kTwoPi * 420.0f * t) * 0.09f + std::sin(kTwoPi * 840.0f * t) * 0.04f);
+            hbuf[i] = std::clamp(thump + airChop + turbine, -0.95f, 0.95f);
+        }
+        bufHeliRotor_ = createMonoBuffer(toPcm16(hbuf), kSampleRate);
+    }
 
     auto makeLoopSrc = [](uint32_t buf, bool relative, float refDist, float maxDist, float rolloff) -> uint32_t {
         ALuint s = 0;
@@ -568,6 +588,7 @@ bool AudioEngine::init() {
     srcHeartbeat_ = makeLoopSrc(bufHeartbeat_, true,  1.0f,  10.0f,  0.0f);
     srcBreath_    = makeLoopSrc(bufBreath_,    true,  1.0f,  10.0f,  0.0f);
     srcStoveHiss_ = makeLoopSrc(bufStoveHiss_, true,  1.0f,  10.0f,  0.0f);
+    srcHeliRotor_ = makeLoopSrc(bufHeliRotor_, false, 65.0f, 1800.0f, 0.65f);
 
     auto makeOneShotSrc = [](uint32_t buf, float refDist, float maxDist, float rolloff) -> uint32_t {
         ALuint s = 0;
@@ -663,7 +684,7 @@ void AudioEngine::shutdown() {
     delayedEvents_.clear();
     clearCampEmitters();
 
-    ALuint srcs[] = {srcWind3D_, srcHowl3D_, srcRain3D_, srcHeartbeat_, srcBreath_, srcStoveHiss_,
+    ALuint srcs[] = {srcWind3D_, srcHowl3D_, srcRain3D_, srcHeartbeat_, srcBreath_, srcStoveHiss_, srcHeliRotor_,
                      srcFootstep_, srcIceAxe_, srcThunder_, srcEventA_, srcEventB_, srcGear_};
     for (ALuint s : srcs) {
         if (s) {
@@ -675,7 +696,7 @@ void AudioEngine::shutdown() {
             alDeleteSources(1, &s);
         }
     }
-    srcWind3D_ = srcHowl3D_ = srcRain3D_ = srcHeartbeat_ = srcBreath_ = srcStoveHiss_ = 0;
+    srcWind3D_ = srcHowl3D_ = srcRain3D_ = srcHeartbeat_ = srcBreath_ = srcStoveHiss_ = srcHeliRotor_ = 0;
     srcFootstep_ = srcIceAxe_ = srcThunder_ = srcEventA_ = srcEventB_ = srcGear_ = 0;
 
     if (efxActive_) {
@@ -697,14 +718,14 @@ void AudioEngine::shutdown() {
     ALuint bufs[] = {
         bufWindLow_, bufWindHowl_, bufRain_, bufTentFlap_, bufCampBeacon_, bufHeartbeat_, bufBreath_, bufStoveHiss_,
         bufFootstep_, bufFootstepIce_, bufFootstepRock_, bufIceAxe_, bufThunder_,
-        bufGlacierCrack_, bufAvalanche_, bufRadioClick_, bufTentZipper_, bufHeadlampClick_, bufFlareIgnite_, bufO2Mask_, bufThermos_
+        bufGlacierCrack_, bufAvalanche_, bufRadioClick_, bufTentZipper_, bufHeadlampClick_, bufFlareIgnite_, bufO2Mask_, bufThermos_, bufHeliRotor_
     };
     for (ALuint b : bufs) {
         if (b) alDeleteBuffers(1, &b);
     }
     bufWindLow_ = bufWindHowl_ = bufRain_ = bufTentFlap_ = bufCampBeacon_ = bufHeartbeat_ = bufBreath_ = bufStoveHiss_ = 0;
     bufFootstep_ = bufFootstepIce_ = bufFootstepRock_ = bufIceAxe_ = bufThunder_ = 0;
-    bufGlacierCrack_ = bufAvalanche_ = bufRadioClick_ = bufTentZipper_ = bufHeadlampClick_ = bufFlareIgnite_ = bufO2Mask_ = bufThermos_ = 0;
+    bufGlacierCrack_ = bufAvalanche_ = bufRadioClick_ = bufTentZipper_ = bufHeadlampClick_ = bufFlareIgnite_ = bufO2Mask_ = bufThermos_ = bufHeliRotor_ = 0;
 
     alcMakeContextCurrent(nullptr);
     if (context_) {
@@ -821,6 +842,20 @@ void AudioEngine::setMasterVolume(float volume01) {
     masterVolume_ = std::clamp(volume01, 0.0f, 1.5f);
     if (initialized_) {
         alListenerf(AL_GAIN, masterVolume_);
+    }
+}
+
+void AudioEngine::setHelicopterAudio(const glm::vec3& worldPos, const glm::vec3& velocityMs, bool active) {
+    if (!initialized_ || !srcHeliRotor_) return;
+    alSource3f(srcHeliRotor_, AL_POSITION, worldPos.x, worldPos.y, worldPos.z);
+    alSource3f(srcHeliRotor_, AL_VELOCITY, velocityMs.x, velocityMs.y, velocityMs.z);
+    float gain = active ? (0.82f * (1.0f - tentShelter_ * 0.68f)) : 0.0f;
+    alSourcef(srcHeliRotor_, AL_GAIN, gain);
+    if (efxActive_ && windFilter_) {
+        alSourcei(srcHeliRotor_, AL_DIRECT_FILTER, (tentShelter_ > 0.05f) ? static_cast<ALint>(windFilter_) : AL_FILTER_NULL);
+        if (reverbSlot_) {
+            alSource3i(srcHeliRotor_, AL_AUXILIARY_SEND_FILTER, static_cast<ALint>(reverbSlot_), 0, AL_FILTER_NULL);
+        }
     }
 }
 

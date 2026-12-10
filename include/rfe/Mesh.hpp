@@ -54,6 +54,9 @@ public:
     // RFE 0.9.0: 3D Expedition Mountaineer / Sherpa silhouette + glowing forehead headlamp emitter
     static Mesh createAlpinistFigure(const VulkanContext& ctx);
     static Mesh createHeadlampOrb(const VulkanContext& ctx);
+    // RFE 0.9.1: 3D Alpine Rescue Helicopter (H125/AS350 B3) body + spinning 3-blade rotor
+    static Mesh createRescueHelicopterBody(const VulkanContext& ctx);
+    static Mesh createHelicopterRotor(const VulkanContext& ctx);
 
 private:
     Buffer vbo_;

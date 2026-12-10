@@ -1,11 +1,11 @@
 #pragma once
 
 // ============================================================================
-// RFE (Rocolly Foxy Engine) — Public Umbrella Header (Beta 0.9.0)
+// RFE (Rocolly Foxy Engine) — Public Umbrella Header (Beta 0.9.1)
 // ============================================================================
 #define RFE_ENGINE_NAME    "Rocolly Foxy Engine"
-#define RFE_VERSION_STRING "0.9.0-beta"
-#define RFE_API_LEVEL      900u
+#define RFE_VERSION_STRING "0.9.1-beta"
+#define RFE_API_LEVEL      901u
 
 #ifndef RFE_VERSION_MAJOR
 #define RFE_VERSION_MAJOR 0
@@ -14,7 +14,7 @@
 #define RFE_VERSION_MINOR 9
 #endif
 #ifndef RFE_VERSION_PATCH
-#define RFE_VERSION_PATCH 0
+#define RFE_VERSION_PATCH 1
 #endif
 
 #define RFE_VERSION_CHECK(maj, min, pat) \
@@ -43,6 +43,7 @@
 #include "rfe/Gamepad.hpp"
 #include "rfe/Config.hpp"
 #include "rfe/ClimberSystem.hpp"
+#include "rfe/RescueHelicopter.hpp"
 
 namespace rfe {
 

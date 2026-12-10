@@ -55,6 +55,9 @@ public:
     void setMasterVolume(float volume01);
     float masterVolume() const { return masterVolume_; }
 
+    // RFE 0.9.1: 3D Alpine Rescue Helicopter Rotor with real OpenAL Doppler velocity & mountain reverb
+    void setHelicopterAudio(const glm::vec3& worldPos, const glm::vec3& velocityMs, bool active);
+
     // 3D positional one-shot sound triggers
     void triggerFootstepAt(const glm::vec3& worldPos, SurfaceMaterial mat = SurfaceMaterial::Snow);
     void triggerIceAxeAt(const glm::vec3& worldPos);
@@ -138,6 +141,7 @@ private:
     uint32_t bufFlareIgnite_ = 0;
     uint32_t bufO2Mask_ = 0;
     uint32_t bufThermos_ = 0;
+    uint32_t bufHeliRotor_ = 0;
 
     // Continuous 3D / relative OpenAL sources
     uint32_t srcWind3D_ = 0;
@@ -146,6 +150,7 @@ private:
     uint32_t srcHeartbeat_ = 0;
     uint32_t srcBreath_ = 0;
     uint32_t srcStoveHiss_ = 0;
+    uint32_t srcHeliRotor_ = 0;
 
     // One-shot 3D / gear / environmental event sources
     uint32_t srcFootstep_ = 0;

@@ -1073,4 +1073,84 @@ Mesh Mesh::createHeadlampOrb(const VulkanContext& ctx) {
     return m;
 }
 
+Mesh Mesh::createRescueHelicopterBody(const VulkanContext& ctx) {
+    std::vector<MeshVertex> verts;
+    std::vector<uint32_t> indices;
+
+    auto addPart = [&](const glm::vec3& c, const glm::vec3& h) {
+        glm::vec3 p000 = c + glm::vec3(-h.x, -h.y, -h.z);
+        glm::vec3 p100 = c + glm::vec3( h.x, -h.y, -h.z);
+        glm::vec3 p110 = c + glm::vec3( h.x,  h.y, -h.z);
+        glm::vec3 p010 = c + glm::vec3(-h.x,  h.y, -h.z);
+        glm::vec3 p001 = c + glm::vec3(-h.x, -h.y,  h.z);
+        glm::vec3 p101 = c + glm::vec3( h.x, -h.y,  h.z);
+        glm::vec3 p111 = c + glm::vec3( h.x,  h.y,  h.z);
+        glm::vec3 p011 = c + glm::vec3(-h.x,  h.y,  h.z);
+        addQuad(verts, indices, p001, p101, p111, p011, {0,0}, {1,0}, {1,1}, {0,1}, false);
+        addQuad(verts, indices, p100, p000, p010, p110, {0,0}, {1,0}, {1,1}, {0,1}, false);
+        addQuad(verts, indices, p000, p001, p011, p010, {0,0}, {1,0}, {1,1}, {0,1}, false);
+        addQuad(verts, indices, p101, p100, p110, p111, {0,0}, {1,0}, {1,1}, {0,1}, false);
+        addQuad(verts, indices, p011, p111, p110, p010, {0,0}, {1,0}, {1,1}, {0,1}, false);
+        addQuad(verts, indices, p000, p100, p101, p001, {0,0}, {1,0}, {1,1}, {0,1}, false);
+    };
+
+    // Forward is +Z: Main cabin fuselage + tapered cockpit nose + turbine cowling
+    addPart({0.0f, 0.35f,  0.30f}, {0.95f, 0.80f, 1.65f});
+    addPart({0.0f, 0.12f,  2.10f}, {0.72f, 0.56f, 0.72f});
+    addPart({0.0f, 1.18f, -0.10f}, {0.62f, 0.36f, 1.35f}); // Top turbine cowling
+    addTubeSegment(verts, indices, {0.0f, 1.48f, 0.15f}, {0.0f, 2.02f, 0.15f}, 0.14f, 8); // Main rotor mast
+
+    // Long slender tail boom (-Z) + vertical tail fin + horizontal stabilizers
+    addTubeSegment(verts, indices, {0.0f, 0.58f, -1.20f}, {0.0f, 0.78f, -5.65f}, 0.24f, 8);
+    addPart({0.0f, 1.25f, -5.55f}, {0.08f, 0.92f, 0.44f}); // Vertical tail fin
+    addPart({0.0f, 0.78f, -4.35f}, {1.15f, 0.06f, 0.26f}); // Horizontal stabilizer wings
+
+    // Twin tubular alpine landing skids + crossbars
+    for (float side : {-1.0f, 1.0f}) {
+        float sx = side * 1.12f;
+        addTubeSegment(verts, indices, {sx, -0.95f, -1.65f}, {sx, -0.95f, 2.35f}, 0.065f, 6);
+        addTubeSegment(verts, indices, {sx, -0.95f,  2.35f}, {sx, -0.68f, 2.75f}, 0.060f, 6); // Upturned skid tip
+        addTubeSegment(verts, indices, {sx * 0.65f, -0.35f,  0.95f}, {sx, -0.95f,  1.05f}, 0.055f, 6);
+        addTubeSegment(verts, indices, {sx * 0.65f, -0.35f, -0.85f}, {sx, -0.95f, -0.95f}, 0.055f, 6);
+    }
+
+    // Under-nose searchlight gimbal pod
+    addPart({0.0f, -0.45f, 2.35f}, {0.20f, 0.18f, 0.24f});
+
+    computeFlatNormals(verts, indices);
+    Mesh m;
+    m.upload(ctx, verts, indices);
+    return m;
+}
+
+Mesh Mesh::createHelicopterRotor(const VulkanContext& ctx) {
+    std::vector<MeshVertex> verts;
+    std::vector<uint32_t> indices;
+
+    // Central rotor hub
+    addTubeSegment(verts, indices, {0.0f, -0.06f, 0.0f}, {0.0f, 0.12f, 0.0f}, 0.26f, 8);
+
+    // 3 long aerodynamic main rotor blades (radius 5.2m)
+    for (int b = 0; b < 3; ++b) {
+        float ang = static_cast<float>(b) * (2.0f * kPi / 3.0f);
+        glm::vec3 dir(std::cos(ang), 0.0f, std::sin(ang));
+        glm::vec3 perp(-dir.z, 0.0f, dir.x);
+        glm::vec3 p0 = dir * 0.25f;
+        glm::vec3 p1 = dir * 5.20f;
+        float halfW = 0.16f;
+        glm::vec3 a = p0 - perp * halfW;
+        glm::vec3 c = p0 + perp * halfW;
+        glm::vec3 d = p1 + perp * halfW;
+        glm::vec3 e = p1 - perp * halfW;
+        addQuad(verts, indices, a, e, d, c, {0,0}, {1,0}, {1,1}, {0,1}, false);
+        addQuad(verts, indices, a - glm::vec3(0, 0.03f, 0), c - glm::vec3(0, 0.03f, 0),
+                d - glm::vec3(0, 0.03f, 0), e - glm::vec3(0, 0.03f, 0), {0,0}, {0,1}, {1,1}, {1,0}, false);
+    }
+
+    computeFlatNormals(verts, indices);
+    Mesh m;
+    m.upload(ctx, verts, indices);
+    return m;
+}
+
 } // namespace rfe
