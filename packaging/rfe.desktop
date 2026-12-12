@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Rocolly Foxy Engine
+Comment=Native X11 / Vulkan 1.4 / Slang 1:1 Alpine Engine
+Exec=everest_1to1
+Icon=rfe
+Categories=Game;Simulation;
+Terminal=false

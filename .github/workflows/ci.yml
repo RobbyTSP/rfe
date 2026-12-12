@@ -1,0 +1,66 @@
+name: RFE Engine CI (Linux X11 / Vulkan / Slang)
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout RFE Engine
+        uses: actions/checkout@v4
+
+      - name: Install Linux X11, Vulkan, OpenAL, GLM & STB dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config curl tar \
+            libx11-dev libxi-dev libvulkan-dev vulkan-validationlayers \
+            libopenal-dev libglm-dev libstb-dev
+
+      - name: Install Slang compiler (slangc)
+        run: |
+          SLANG_VER="2025.6.2"
+          curl -fsSL "https://github.com/shader-slang/slang/releases/download/v${SLANG_VER}/slang-${SLANG_VER}-linux-x86_64.tar.gz" -o /tmp/slang.tar.gz
+          sudo tar -xzf /tmp/slang.tar.gz -C /usr/local
+          slangc -v
+
+      - name: Configure & Build RFE Engine, Examples & GPU Test Suite
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+            -DRFE_BUILD_TESTS=ON -DRFE_BUILD_EXAMPLES=ON
+          cmake --build build -j$(nproc)
+
+      - name: Run Headless SDK Audio3D Smoke Test
+        run: |
+          ./build/examples/hello_audio3d/hello_audio3d --duration 0.4
+
+      - name: Install SDK & Verify External find_package(RFE) Consumer
+        run: |
+          cmake --install build --prefix /tmp/rfe_sdk_install
+          mkdir -p /tmp/rfe_consumer && cd /tmp/rfe_consumer
+          cat > CMakeLists.txt << 'EOF'
+          cmake_minimum_required(VERSION 3.20)
+          project(RfeConsumerTest LANGUAGES CXX)
+          set(CMAKE_CXX_STANDARD 20)
+          find_package(RFE 0.9.8 REQUIRED)
+          add_executable(consumer main.cpp)
+          target_link_libraries(consumer PRIVATE RFE::rfe_engine)
+          EOF
+          cat > main.cpp << 'EOF'
+          #include <rfe/RFE.hpp>
+          #include <iostream>
+          int main() {
+              std::cout << rfe::engineName() << " v" << rfe::engineVersionString()
+                        << " (API " << rfe::engineApiLevel() << ")\n";
+              return (rfe::engineApiLevel() >= 908u) ? 0 : 1;
+          }
+          EOF
+          cmake -S . -B build -DCMAKE_PREFIX_PATH=/tmp/rfe_sdk_install
+          cmake --build build -j$(nproc)
+          ./build/consumer

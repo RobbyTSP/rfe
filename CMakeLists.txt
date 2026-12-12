@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(RocollyFoxyEngine VERSION 0.9.7 LANGUAGES CXX)
+project(RocollyFoxyEngine VERSION 0.9.8 LANGUAGES CXX)
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
@@ -90,7 +90,7 @@ target_compile_definitions(rfe_engine PUBLIC
     GLM_FORCE_DEPTH_ZERO_TO_ONE
     RFE_VERSION_MAJOR=0
     RFE_VERSION_MINOR=9
-    RFE_VERSION_PATCH=7
+    RFE_VERSION_PATCH=8
     RFE_SLANGC_PATH="${SLANGC_EXECUTABLE}"
     $<BUILD_INTERFACE:RFE_ENGINE_SHADER_DIR="${RFE_SHADER_INCLUDE_DIR}">
     $<INSTALL_INTERFACE:RFE_ENGINE_SHADER_DIR="${CMAKE_INSTALL_FULL_DATADIR}/rfe/shaders">
@@ -179,4 +179,41 @@ if(RFE_BUILD_TESTS)
             --probe-frag ${RFE_PROBE_SPV_DIR}/rfe_shader_probe_frag.spv
             --bench-frames 120
     )
+endif()
+
+# ============================================================================
+# RFE Beta 0.9.8: 3 Standalone SDK Examples (hello_triangle, hello_terrain, hello_audio3d)
+# ============================================================================
+option(RFE_BUILD_EXAMPLES "Build standalone RFE SDK examples (hello_triangle, hello_terrain, hello_audio3d)" ON)
+if(RFE_BUILD_EXAMPLES)
+    set(RFE_EX_TRI_DIR "${CMAKE_CURRENT_BINARY_DIR}/examples/hello_triangle")
+    rfe_compile_slang_shaders(rfe_ex_triangle_shaders
+        ${RFE_EX_TRI_DIR}/shaders
+        ${CMAKE_CURRENT_SOURCE_DIR}/examples/hello_triangle/triangle.slang
+    )
+    add_executable(hello_triangle examples/hello_triangle/hello_triangle.cpp)
+    add_dependencies(hello_triangle rfe_ex_triangle_shaders)
+    target_link_libraries(hello_triangle PRIVATE rfe_engine)
+    set_target_properties(hello_triangle PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${RFE_EX_TRI_DIR}")
+
+    set(RFE_EX_TER_DIR "${CMAKE_CURRENT_BINARY_DIR}/examples/hello_terrain")
+    rfe_compile_slang_shaders(rfe_ex_terrain_shaders
+        ${RFE_EX_TER_DIR}/shaders
+        ${CMAKE_CURRENT_SOURCE_DIR}/examples/hello_terrain/simple_terrain.slang
+    )
+    add_executable(hello_terrain examples/hello_terrain/hello_terrain.cpp)
+    add_dependencies(hello_terrain rfe_ex_terrain_shaders)
+    target_link_libraries(hello_terrain PRIVATE rfe_engine)
+    set_target_properties(hello_terrain PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${RFE_EX_TER_DIR}")
+
+    set(RFE_EX_AUD_DIR "${CMAKE_CURRENT_BINARY_DIR}/examples/hello_audio3d")
+    add_executable(hello_audio3d examples/hello_audio3d/hello_audio3d.cpp)
+    target_link_libraries(hello_audio3d PRIVATE rfe_engine)
+    set_target_properties(hello_audio3d PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${RFE_EX_AUD_DIR}")
+
+    if(RFE_BUILD_TESTS)
+        add_test(NAME rfe_example_hello_audio3d
+            COMMAND $<TARGET_FILE:hello_audio3d> --duration 0.4
+        )
+    endif()
 endif()
