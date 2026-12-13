@@ -1,17 +1,17 @@
 #pragma once
 
 // ============================================================================
-// RFE (Rocolly Foxy Engine) — Public Umbrella Header (Beta 1.1.0)
+// RFE (Rocolly Foxy Engine) — Public Umbrella Header (Beta 1.2.0)
 // ============================================================================
 #define RFE_ENGINE_NAME    "Rocolly Foxy Engine"
-#define RFE_VERSION_STRING "1.1.0-beta"
-#define RFE_API_LEVEL      1100u
+#define RFE_VERSION_STRING "1.2.0-beta"
+#define RFE_API_LEVEL      1200u
 
 #ifndef RFE_VERSION_MAJOR
 #define RFE_VERSION_MAJOR 1
 #endif
 #ifndef RFE_VERSION_MINOR
-#define RFE_VERSION_MINOR 1
+#define RFE_VERSION_MINOR 2
 #endif
 #ifndef RFE_VERSION_PATCH
 #define RFE_VERSION_PATCH 0

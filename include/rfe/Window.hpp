@@ -17,7 +17,7 @@ enum class Key : uint16_t {
     Unknown = 0,
     W, A, S, D,
     E, Q, F, G, H, J, K, L, M, N, P, T, V, C, B, R, X, U, I,
-    Space, LShift, LCtrl, Tab, Escape,
+    Space, LShift, LCtrl, Tab, Escape, Enter, Backspace, Up, Down,
     LeftBracket, RightBracket,
     F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12,
     Num1, Num2, Num3, Num4, Num5, Num6,
@@ -31,6 +31,9 @@ struct WindowEvents {
     double mouseDY = 0.0;
     int wheelDelta = 0;
     bool leftClick = false;
+    bool enterPressed = false;
+    bool backspacePressed = false;
+    std::string textInput;
 };
 
 class Window {

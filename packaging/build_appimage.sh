@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================================
-# RFE 1.1.0-beta — Linux AppImage Packaging Script (100% Native X11 + Vulkan)
+# RFE 1.2.0-beta — Linux AppImage Packaging Script (100% Native X11 + Vulkan)
 # Usage: ./packaging/build_appimage.sh <game_build_dir> [output_dir]
 # ============================================================================
 set -euo pipefail
@@ -40,9 +40,9 @@ EOF
 chmod +x "${APPDIR}/AppRun"
 
 if command -v appimagetool >/dev/null 2>&1; then
-    ARCH=x86_64 appimagetool "${APPDIR}" "${OUT_DIR}/RFE-1.1.0-beta-x86_64.AppImage"
-    echo "[RFE Packaging] Built AppImage -> ${OUT_DIR}/RFE-1.1.0-beta-x86_64.AppImage"
+    ARCH=x86_64 appimagetool "${APPDIR}" "${OUT_DIR}/RFE-1.2.0-beta-x86_64.AppImage"
+    echo "[RFE Packaging] Built AppImage -> ${OUT_DIR}/RFE-1.2.0-beta-x86_64.AppImage"
 else
-    tar -czf "${OUT_DIR}/RFE-1.1.0-beta-AppDir-linux-x86_64.tar.gz" -C "${OUT_DIR}" RFE.AppDir
-    echo "[RFE Packaging] 'appimagetool' not installed -> archived ready AppDir to ${OUT_DIR}/RFE-1.1.0-beta-AppDir-linux-x86_64.tar.gz"
+    tar -czf "${OUT_DIR}/RFE-1.2.0-beta-AppDir-linux-x86_64.tar.gz" -C "${OUT_DIR}" RFE.AppDir
+    echo "[RFE Packaging] 'appimagetool' not installed -> archived ready AppDir to ${OUT_DIR}/RFE-1.2.0-beta-AppDir-linux-x86_64.tar.gz"
 fi

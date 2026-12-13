@@ -1,4 +1,4 @@
-# RFE — Rocolly Foxy Engine (v1.1.0-beta — Active Beta Branch)
+# RFE — Rocolly Foxy Engine (v1.2.0-beta — Active Beta Branch)
 
 A lightweight, **100% native X11 (zero SDL2) / C++20 / Vulkan 1.3–1.4 (Synchronization2) / Slang (`slangc`) / OpenAL Soft 3D** game engine (`f64` world precision) engineered for massive 1:1 scale open-world mountain simulation, HDR PBR rendering, CDLOD terrain, glTF 2.0 assets, ECS + GPU Instancing, BC7/KTX2 async streaming, live Slang shader hot-reload, dynamic `.so` plugins, and native Linux `evdev` gamepads.
 
@@ -12,7 +12,7 @@ A lightweight, **100% native X11 (zero SDL2) / C++20 / Vulkan 1.3–1.4 (Synchro
 - **`release` (and `main`)**: Stable major releases (`1.0.0`, `2.0.0`, ... — tags `v1.0.0`, `v2.0.0`).
 - **`beta`**: Active feature development for minor `X.Y` beta cycles (`1.1.0-beta`, `1.2.0-beta`, ... — everything with a non-zero minor version).
 
-## Key Engine Modules (API Level 1100)
+## Key Engine Modules (API Level 1200)
 
 - **Native X11 + XInput2 Windowing (`rfe::Window`)**: Direct Xlib + `VK_KHR_xlib_surface`, raw `XI_RawMotion` mouse deltas, EWMH Borderless Fullscreen (`F11`), HiDPI `Xft.dpi` scaling, `WM_CLASS`, and `_NET_WM_PING`.
 - **Vulkan 1.3/1.4 Synchronization2 & Zero-Warning Validation (`rfe::VulkanContext`)**: `RGBA16F` offscreen HDR + half-res physical Bloom + 4-frame Temporal Cloud v2, FXAA 3.11 + CAS + Photo-Mode Bokeh DoF, `VK_LAYER_KHRONOS_validation` + Synchronization Validation (verified **0 errors / 0 warnings**), Cross-GPU driver & `VK_EXT_memory_budget` VRAM management (**NVIDIA, AMD RADV, Intel ANV**), GPU hardware timestamps, and lossless 4K PNG swapchain capture.

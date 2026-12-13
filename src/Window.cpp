@@ -48,6 +48,11 @@ Key keysymToRfeKey(KeySym ks) {
         case XK_Control_R:    return Key::LCtrl;
         case XK_Tab:          return Key::Tab;
         case XK_Escape:       return Key::Escape;
+        case XK_Return:
+        case XK_KP_Enter:     return Key::Enter;
+        case XK_BackSpace:    return Key::Backspace;
+        case XK_Up:           return Key::Up;
+        case XK_Down:         return Key::Down;
         case XK_bracketleft:  return Key::LeftBracket;
         case XK_bracketright: return Key::RightBracket;
         case XK_F2:           return Key::F2;
@@ -383,6 +388,21 @@ void Window::pollEvents(WindowEvents& outEvents, const std::function<void(Key)>&
                     bool wasDown = keys_[static_cast<size_t>(k)];
                     keys_[static_cast<size_t>(k)] = true;
                     if (!wasDown && onKeyPress) onKeyPress(k);
+                }
+                char txtBuf[16]{};
+                KeySym txtKs = NoSymbol;
+                int txtLen = XLookupString(&ev.xkey, txtBuf, sizeof(txtBuf) - 1, &txtKs, nullptr);
+                if (txtKs == XK_BackSpace) {
+                    outEvents.backspacePressed = true;
+                } else if (txtKs == XK_Return || txtKs == XK_KP_Enter) {
+                    outEvents.enterPressed = true;
+                } else if (txtLen > 0) {
+                    for (int ci = 0; ci < txtLen; ++ci) {
+                        unsigned char ch = static_cast<unsigned char>(txtBuf[ci]);
+                        if (ch >= 0x20 && ch < 0x7F) {
+                            outEvents.textInput.push_back(static_cast<char>(ch));
+                        }
+                    }
                 }
                 break;
             }
