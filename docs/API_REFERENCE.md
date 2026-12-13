@@ -1,8 +1,8 @@
-# RFE (Rocolly Foxy Engine) — SDK API Reference (v0.9.9-rc)
+# RFE (Rocolly Foxy Engine) — SDK API Reference (v1.0.0)
 
 Public Umbrella Header: `#include <rfe/RFE.hpp>`
 CMake Target: `RFE::rfe_engine` (alias `rfe::engine`)
-API Level Macro: `RFE_API_LEVEL` (`909u`), `RFE_VERSION_CHECK(maj, min, pat)`
+API Level Macro: `RFE_API_LEVEL` (`1000u`), `RFE_VERSION_CHECK(maj, min, pat)`
 
 ---
 

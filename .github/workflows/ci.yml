@@ -2,10 +2,10 @@ name: RFE Engine CI (Linux X11 / Vulkan / Slang)
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, release, beta ]
     tags: [ 'v*' ]
   pull_request:
-    branches: [ main ]
+    branches: [ main, release, beta ]
 
 jobs:
   build-and-verify:
@@ -48,7 +48,7 @@ jobs:
           cmake_minimum_required(VERSION 3.20)
           project(RfeConsumerTest LANGUAGES CXX)
           set(CMAKE_CXX_STANDARD 20)
-          find_package(RFE 0.9.9 REQUIRED)
+          find_package(RFE 1.0.0 REQUIRED)
           add_executable(consumer main.cpp)
           target_link_libraries(consumer PRIVATE RFE::rfe_engine)
           EOF
@@ -58,7 +58,7 @@ jobs:
           int main() {
               std::cout << rfe::engineName() << " v" << rfe::engineVersionString()
                         << " (API " << rfe::engineApiLevel() << ")\n";
-              return (rfe::engineApiLevel() >= 909u) ? 0 : 1;
+              return (rfe::engineApiLevel() >= 1000u) ? 0 : 1;
           }
           EOF
           cmake -S . -B build -DCMAKE_PREFIX_PATH=/tmp/rfe_sdk_install
