@@ -219,7 +219,28 @@ bool HimalayaAtlas::stitchSectorDem(double centerLat, double centerLon,
     size_t tilesBefore = cache_.size();
     bool anyValid = false;
 
-    static constexpr int kZoomOrder[5] = {13, 12, 11, 10, 9};
+    auto sampleZoomAt = [&](int z, double lat, double lon, float& outH, double& outFx, double& outFy, int& outTx, int& outTy) -> bool {
+        latLonToTileFrac(lat, lon, z, outTx, outTy, outFx, outFy);
+        const DecodedTile* tile = loadTileLocked(z, outTx, outTy);
+        if (!tile) return false;
+        double px = outFx * static_cast<double>(tile->width - 1);
+        double py = outFy * static_cast<double>(tile->height - 1);
+        int x0 = std::clamp(static_cast<int>(std::floor(px)), 0, tile->width - 1);
+        int y0 = std::clamp(static_cast<int>(std::floor(py)), 0, tile->height - 1);
+        int x1 = std::min(x0 + 1, tile->width - 1);
+        int y1 = std::min(y0 + 1, tile->height - 1);
+        float txF = static_cast<float>(px - x0);
+        float tyF = static_cast<float>(py - y0);
+
+        float h00 = tile->elev[static_cast<size_t>(y0) * tile->width + x0];
+        float h10 = tile->elev[static_cast<size_t>(y0) * tile->width + x1];
+        float h01 = tile->elev[static_cast<size_t>(y1) * tile->width + x0];
+        float h11 = tile->elev[static_cast<size_t>(y1) * tile->width + x1];
+        float h0 = h00 + (h10 - h00) * txF;
+        float h1 = h01 + (h11 - h01) * txF;
+        outH = h0 + (h1 - h0) * tyF;
+        return true;
+    };
 
     for (int gy = 0; gy < gridDim; ++gy) {
         // gy = 0 is north (+lat), gy = gridDim-1 is south (-lat) — matches Web Mercator Terrarium convention!
@@ -231,30 +252,48 @@ bool HimalayaAtlas::stitchSectorDem(double centerLat, double centerLon,
             const double lon = centerLon + (worldX / metersPerDegLon);
 
             float hVal = 4000.0f;
-            for (int z : kZoomOrder) {
-                int tx = 0, ty = 0;
+            float baseH = 4000.0f;
+            bool haveBase = false;
+            for (int bz : {10, 9}) {
                 double fx = 0.0, fy = 0.0;
-                latLonToTileFrac(lat, lon, z, tx, ty, fx, fy);
-                const DecodedTile* tile = loadTileLocked(z, tx, ty);
-                if (!tile) continue;
+                int tx = 0, ty = 0;
+                if (sampleZoomAt(bz, lat, lon, baseH, fx, fy, tx, ty)) {
+                    haveBase = true;
+                    if (bz > bestZoom) bestZoom = bz;
+                    anyValid = true;
+                    break;
+                }
+            }
+            if (haveBase) hVal = baseH;
 
-                double px = fx * static_cast<double>(tile->width - 1);
-                double py = fy * static_cast<double>(tile->height - 1);
-                int x0 = std::clamp(static_cast<int>(std::floor(px)), 0, tile->width - 1);
-                int y0 = std::clamp(static_cast<int>(std::floor(py)), 0, tile->height - 1);
-                int x1 = std::min(x0 + 1, tile->width - 1);
-                int y1 = std::min(y0 + 1, tile->height - 1);
-                float txF = static_cast<float>(px - x0);
-                float tyF = static_cast<float>(py - y0);
+            // Melt higher-detail zoom tiles (z13 -> z12) seamlessly into the base Himalaya layer across open tile edges
+            for (int hz : {13, 12}) {
+                double fx = 0.0, fy = 0.0;
+                int tx = 0, ty = 0;
+                float hiH = 0.0f;
+                if (!sampleZoomAt(hz, lat, lon, hiH, fx, fy, tx, ty)) continue;
 
-                float h00 = tile->elev[static_cast<size_t>(y0) * tile->width + x0];
-                float h10 = tile->elev[static_cast<size_t>(y0) * tile->width + x1];
-                float h01 = tile->elev[static_cast<size_t>(y1) * tile->width + x0];
-                float h11 = tile->elev[static_cast<size_t>(y1) * tile->width + x1];
-                float h0 = h00 + (h10 - h00) * txF;
-                float h1 = h01 + (h11 - h01) * txF;
-                hVal = h0 + (h1 - h0) * tyF;
-                if (z > bestZoom) bestZoom = z;
+                float edgeW = 1.0f;
+                constexpr double kFeather = 0.10;
+                if (fx < kFeather && !loadTileLocked(hz, tx - 1, ty)) {
+                    float t = static_cast<float>(fx / kFeather);
+                    edgeW = std::min(edgeW, t * t * (3.0f - 2.0f * t));
+                }
+                if (fx > 1.0 - kFeather && !loadTileLocked(hz, tx + 1, ty)) {
+                    float t = static_cast<float>((1.0 - fx) / kFeather);
+                    edgeW = std::min(edgeW, t * t * (3.0f - 2.0f * t));
+                }
+                if (fy < kFeather && !loadTileLocked(hz, tx, ty - 1)) {
+                    float t = static_cast<float>(fy / kFeather);
+                    edgeW = std::min(edgeW, t * t * (3.0f - 2.0f * t));
+                }
+                if (fy > 1.0 - kFeather && !loadTileLocked(hz, tx, ty + 1)) {
+                    float t = static_cast<float>((1.0 - fy) / kFeather);
+                    edgeW = std::min(edgeW, t * t * (3.0f - 2.0f * t));
+                }
+
+                hVal = haveBase ? (baseH + (hiH - baseH) * edgeW) : hiH;
+                if (hz > bestZoom) bestZoom = hz;
                 anyValid = true;
                 break;
             }

@@ -113,6 +113,8 @@ public:
     const Texture2D& heightmapTexture() const { return heightmapTex_; }
     float worldHalfSize() const { return worldSize_ * 0.5f; }
     float worldSize() const { return worldSize_; }
+    int demWidth() const { return width_; }
+    int demHeight() const { return height_; }
     float metersPerPixel() const { return metersPerPixel_; }
     float originPx() const { return originPx_; }
     float originPy() const { return originPy_; }
