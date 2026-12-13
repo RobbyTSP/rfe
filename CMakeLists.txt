@@ -68,6 +68,7 @@ add_library(rfe_engine STATIC
     src/ClimberSystem.cpp
     src/RescueHelicopter.cpp
     src/WildlifeSystem.cpp
+    src/HimalayaAtlas.cpp
 )
 add_library(rfe::engine ALIAS rfe_engine)
 add_library(RFE::rfe_engine ALIAS rfe_engine)

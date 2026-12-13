@@ -14,7 +14,8 @@ enum class GraphicsPreset : int {
     Low = 0,
     Medium = 1,
     High = 2,
-    Ultra = 3
+    Ultra = 3,
+    UltraMax = 4
 };
 
 struct EngineSettings {

@@ -97,6 +97,9 @@ bool Terrain::loadFromTerrarium(const VulkanContext& ctx, const std::string& png
     crevasses_.clear();
     lakes_.clear();
     mountainId_ = MountainId::Everest;
+    customSectorName_.clear();
+    himalayaSectorActive_ = false;
+    activeHimalayaZoom_ = 0;
     refLat_ = kEverestLat;
     refLon_ = kEverestLon;
     useWebMercatorTiles_ = true;
@@ -212,6 +215,9 @@ bool Terrain::loadMountain(const VulkanContext& ctx, MountainId id, const std::s
     crevasses_.clear();
     lakes_.clear();
     mountainId_ = id;
+    customSectorName_.clear();
+    himalayaSectorActive_ = false;
+    activeHimalayaZoom_ = 0;
     useWebMercatorTiles_ = false;
 
     struct PeakSpec {
@@ -292,6 +298,94 @@ bool Terrain::loadMountain(const VulkanContext& ctx, MountainId id, const std::s
             mountainDisplayName(id), (worldSize_ * worldSize_) / 1e6f, minElev_, maxElev_);
 
     initMountainFeatures(id);
+    if (!buildChunks(ctx) || !buildCdlodResources(ctx) ||
+        !buildMinimapTexture(ctx) || !buildHeightmapTexture(ctx)) {
+        destroy(ctx);
+        return false;
+    }
+    return true;
+}
+
+bool Terrain::loadHimalayaSector(const VulkanContext& ctx, HimalayaAtlas& atlas,
+                                 double centerLat, double centerLon,
+                                 const std::string& sectorName,
+                                 float sectorSizeM, int demRes) {
+    if (!atlas.isAvailable() || demRes < 64 || sectorSizeM < 2000.0f) return false;
+
+    std::vector<float> stitched;
+    float minE = 0.0f, maxE = 0.0f;
+    int bestZoom = 0;
+    if (!atlas.stitchSectorDem(centerLat, centerLon, sectorSizeM, demRes, stitched, minE, maxE, &bestZoom)) {
+        return false;
+    }
+
+    destroy(ctx);
+    landmarks_.clear();
+    crevasses_.clear();
+    lakes_.clear();
+
+    mountainId_ = MountainId::Everest;
+    customSectorName_ = sectorName;
+    himalayaSectorActive_ = true;
+    activeHimalayaZoom_ = bestZoom;
+    useWebMercatorTiles_ = false;
+    refLat_ = centerLat;
+    refLon_ = centerLon;
+    width_ = demRes;
+    height_ = demRes;
+    worldSize_ = sectorSizeM;
+    metersPerPixel_ = worldSize_ / static_cast<float>(demRes);
+    originPx_ = static_cast<float>(demRes) * 0.5f;
+    originPy_ = static_cast<float>(demRes) * 0.5f;
+    heights_ = std::move(stitched);
+    minElev_ = minE;
+    maxElev_ = maxE;
+
+    // Populate authentic landmarks & expedition camps for this Himalaya sector
+    const double dEverest = std::hypot(centerLat - kEverestLat, centerLon - kEverestLon);
+    if (dEverest < 0.14) {
+        initLandmarks();
+        initKhumbuCrevasses();
+        initGlacialLakes();
+    } else {
+        // Place Summit [0] at highest peak near center + 5 camps [1..5] descending the valley flank
+        float summitX = 0.0f, summitZ = 0.0f;
+        float bestH = sampleDemHeight(0.0f, 0.0f);
+        for (int gy = -12; gy <= 12; ++gy) {
+            for (int gx = -12; gx <= 12; ++gx) {
+                float tx = static_cast<float>(gx) * 180.0f;
+                float tz = static_cast<float>(gy) * 180.0f;
+                float h = sampleDemHeight(tx, tz);
+                if (h > bestH) { bestH = h; summitX = tx; summitZ = tz; }
+            }
+        }
+        auto pushLm = [&](const std::string& nm, float wx, float wz, bool isCamp) {
+            float h = sampleDemHeight(wx, wz);
+            float lt = 0.0f, ln = 0.0f;
+            worldToLatLon(wx, wz, lt, ln);
+            landmarks_.push_back({nm, lt, ln, wx, h, wz, h, isCamp});
+        };
+        pushLm(sectorName.empty() ? "HIMALAYA SUMMIT" : sectorName, summitX, summitZ, false);
+        pushLm("CAMP IV (HIGH COL)",  summitX + 550.0f,  summitZ + 820.0f,  true);
+        pushLm("CAMP III (WALL)",     summitX + 1150.0f, summitZ + 1680.0f, true);
+        pushLm("CAMP II (VALLEY)",    summitX + 1850.0f, summitZ + 2650.0f, true);
+        pushLm("CAMP I (GLACIER)",    summitX + 2650.0f, summitZ + 3750.0f, true);
+        pushLm("HIMALAYA BASE CAMP",  summitX + 3550.0f, summitZ + 4950.0f, true);
+
+        // Add any neighboring Eight-Thousanders visible inside this 34.5km sector!
+        const float halfS = worldSize_ * 0.46f;
+        for (const auto& pk : HimalayaAtlas::eightThousanders()) {
+            glm::vec2 w = latLonToWorld(static_cast<float>(pk.lat), static_cast<float>(pk.lon));
+            if (std::abs(w.x) < halfS && std::abs(w.y) < halfS && glm::length(w - glm::vec2(summitX, summitZ)) > 1200.0f) {
+                float h = sampleDemHeight(w.x, w.y);
+                landmarks_.push_back({pk.name, static_cast<float>(pk.lat), static_cast<float>(pk.lon), w.x, h, w.y, pk.elevationM, false});
+            }
+        }
+    }
+
+    RFE_LOG("Terrain", "Floating Himalaya Sector '%s' ready (%dx%d | z%d | %.1fkm | Elev %.0fm..%.0fm)",
+            mountainName(), width_, height_, bestZoom, worldSize_ * 0.001f, minElev_, maxElev_);
+
     if (!buildChunks(ctx) || !buildCdlodResources(ctx) ||
         !buildMinimapTexture(ctx) || !buildHeightmapTexture(ctx)) {
         destroy(ctx);

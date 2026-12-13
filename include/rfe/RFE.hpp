@@ -46,6 +46,7 @@
 #include "rfe/RescueHelicopter.hpp"
 #include "rfe/WildlifeSystem.hpp"
 #include "rfe/Benchmark.hpp"
+#include "rfe/HimalayaAtlas.hpp"
 
 namespace rfe {
 

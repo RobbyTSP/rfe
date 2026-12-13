@@ -1,5 +1,6 @@
 #pragma once
 #include "rfe/VulkanContext.hpp"
+#include "rfe/HimalayaAtlas.hpp"
 #include <glm/glm.hpp>
 #include <string>
 #include <vector>
@@ -66,12 +67,20 @@ public:
     // RFE 0.8.8: Multi-Mountain World Loader (Mt. Everest, K2, Matterhorn, Mont Blanc, Zugspitze)
     bool loadMountain(const VulkanContext& ctx, MountainId id,
                       const std::string& everestPngPath = "assets/terrain/everest_terrarium.png");
+    // RFE 1.1.0-beta ("Floating Himalaya"): Load any 1:1 sector across the entire 2,400 km Himalaya
+    // from real multi-zoom Mapzen Terrarium tiles (z13 Ultra-Max -> z12 -> z10 -> z9) with Floating Origin!
+    bool loadHimalayaSector(const VulkanContext& ctx, HimalayaAtlas& atlas,
+                            double centerLat, double centerLon,
+                            const std::string& sectorName,
+                            float sectorSizeM = 34556.0f, int demRes = 1024);
+    bool isHimalayaAtlasSector() const { return himalayaSectorActive_; }
+    int activeHimalayaZoom() const { return activeHimalayaZoom_; }
     static MountainId parseMountainId(const std::string& idStr);
     static const char* mountainIdString(MountainId id);
     static const char* mountainDisplayName(MountainId id);
 
     MountainId mountainId() const { return mountainId_; }
-    const char* mountainName() const { return mountainDisplayName(mountainId_); }
+    const char* mountainName() const { return customSectorName_.empty() ? mountainDisplayName(mountainId_) : customSectorName_.c_str(); }
     double refLat() const { return refLat_; }
     double refLon() const { return refLon_; }
 
@@ -120,6 +129,9 @@ private:
     float minElev_ = 3400.0f;
     float maxElev_ = 8848.86f;
     MountainId mountainId_ = MountainId::Everest;
+    std::string customSectorName_;
+    bool himalayaSectorActive_ = false;
+    int activeHimalayaZoom_ = 0;
     double refLat_ = 27.9881;
     double refLon_ = 86.9250;
     bool useWebMercatorTiles_ = true;

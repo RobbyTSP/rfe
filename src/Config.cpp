@@ -105,7 +105,8 @@ const char* Config::presetName(GraphicsPreset p) {
         case GraphicsPreset::Low:    return "Low";
         case GraphicsPreset::Medium: return "Medium";
         case GraphicsPreset::High:   return "High";
-        case GraphicsPreset::Ultra:  return "Ultra";
+        case GraphicsPreset::Ultra:    return "Ultra";
+        case GraphicsPreset::UltraMax: return "UltraMax";
     }
     return "High";
 }
@@ -115,6 +116,7 @@ GraphicsPreset Config::parsePreset(const std::string& s) {
     if (l == "low" || l == "0") return GraphicsPreset::Low;
     if (l == "medium" || l == "med" || l == "1") return GraphicsPreset::Medium;
     if (l == "ultra" || l == "3") return GraphicsPreset::Ultra;
+    if (l == "ultramax" || l == "ultra_max" || l == "u-max" || l == "4") return GraphicsPreset::UltraMax;
     return GraphicsPreset::High;
 }
 
@@ -144,6 +146,12 @@ void Config::applyPreset(EngineSettings& settings, GraphicsPreset preset) {
             settings.bloomIntensity = 0.44f;
             settings.sharpness = 0.56f;
             settings.instancedDrawDist = 3800.0f;
+            break;
+        case GraphicsPreset::UltraMax:
+            settings.cloudsEnabled = true;
+            settings.bloomIntensity = 0.48f;
+            settings.sharpness = 0.64f;
+            settings.instancedDrawDist = 6500.0f;
             break;
     }
 }
