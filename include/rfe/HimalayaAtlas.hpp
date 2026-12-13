@@ -56,6 +56,8 @@ public:
 
     // Complete catalog of ALL 14 Eight-Thousanders + Namcha Barwa across the 2,400 km Himalaya arc
     static const std::vector<HimalayaPeak>& eightThousanders();
+    // Extended catalog including iconic alpine peaks (Ama Dablam, Pumori, Nuptse, Island Peak, Machapuchare, Trango, etc.)
+    static const std::vector<HimalayaPeak>& famousPeaks();
     static bool findPeakByCode(const std::string& code, HimalayaPeak& outPeak);
 
 private:

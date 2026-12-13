@@ -371,12 +371,23 @@ bool Terrain::loadHimalayaSector(const VulkanContext& ctx, HimalayaAtlas& atlas,
         pushLm("CAMP II (VALLEY)",    summitX + 1850.0f, summitZ + 2650.0f, true);
         pushLm("CAMP I (GLACIER)",    summitX + 2650.0f, summitZ + 3750.0f, true);
         pushLm("HIMALAYA BASE CAMP",  summitX + 3550.0f, summitZ + 4950.0f, true);
+    }
 
-        // Add any neighboring Eight-Thousanders visible inside this 34.5km sector!
-        const float halfS = worldSize_ * 0.46f;
-        for (const auto& pk : HimalayaAtlas::eightThousanders()) {
+    // Add ALL famous Himalaya/Karakoram peaks (Ama Dablam, Pumori, Lhotse, Makalu, Cho Oyu, Nuptse, etc.)
+    // that lie inside this merged sector as visible HUD/Minimap Landmarks + Summit Beacons!
+    {
+        const float halfS = worldSize_ * 0.47f;
+        for (const auto& pk : HimalayaAtlas::famousPeaks()) {
             glm::vec2 w = latLonToWorld(static_cast<float>(pk.lat), static_cast<float>(pk.lon));
-            if (std::abs(w.x) < halfS && std::abs(w.y) < halfS && glm::length(w - glm::vec2(summitX, summitZ)) > 1200.0f) {
+            if (std::abs(w.x) >= halfS || std::abs(w.y) >= halfS) continue;
+            bool duplicate = false;
+            for (const auto& existing : landmarks_) {
+                if (glm::length(w - glm::vec2(existing.x, existing.z)) < 900.0f) {
+                    duplicate = true;
+                    break;
+                }
+            }
+            if (!duplicate) {
                 float h = sampleDemHeight(w.x, w.y);
                 landmarks_.push_back({pk.name, static_cast<float>(pk.lat), static_cast<float>(pk.lon), w.x, h, w.y, pk.elevationM, false});
             }

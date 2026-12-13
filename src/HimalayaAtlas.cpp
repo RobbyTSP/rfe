@@ -33,11 +33,51 @@ const std::vector<HimalayaPeak>& HimalayaAtlas::eightThousanders() {
     return kPeaks;
 }
 
+const std::vector<HimalayaPeak>& HimalayaAtlas::famousPeaks() {
+    static const std::vector<HimalayaPeak> kFamous = {
+        // 14 Eight-Thousanders + Namcha Barwa
+        {"EVR", "MT. EVEREST (8,849m)",     27.9881, 86.9250, 8848.86f},
+        {"K2",  "K2 KARAKORAM (8,611m)",    35.8800, 76.5151, 8611.0f},
+        {"KCH", "KANGCHENJUNGA (8,586m)",   27.7025, 88.1475, 8586.0f},
+        {"LHO", "LHOTSE (8,516m)",          27.9617, 86.9333, 8516.0f},
+        {"MAK", "MAKALU (8,485m)",          27.8897, 87.0889, 8485.0f},
+        {"CHO", "CHO OYU (8,188m)",         28.0942, 86.6608, 8188.0f},
+        {"DHA", "DHAULAGIRI (8,167m)",      28.6967, 83.4931, 8167.0f},
+        {"MAN", "MANASLU (8,163m)",         28.5497, 84.5597, 8163.0f},
+        {"NAN", "NANGA PARBAT (8,126m)",    35.2375, 74.5892, 8126.0f},
+        {"ANN", "ANNAPURNA I (8,091m)",     28.5961, 83.8203, 8091.0f},
+        {"G1",  "GASHERBRUM I (8,080m)",    35.7244, 76.6964, 8080.0f},
+        {"BRP", "BROAD PEAK (8,051m)",      35.8108, 76.5653, 8051.0f},
+        {"G2",  "GASHERBRUM II (8,035m)",   35.7575, 76.6533, 8035.0f},
+        {"SHI", "SHISHAPANGMA (8,027m)",    28.3525, 85.7797, 8027.0f},
+        {"NAM", "NAMCHA BARWA (7,782m)",    29.6281, 95.0564, 7782.0f},
+        // Iconic Himalaya & Karakoram Technical Peaks
+        {"AMA", "AMA DABLAM (6,812m)",      27.8617, 86.8611, 6812.0f},
+        {"PUM", "PUMORI (7,161m)",          28.0147, 86.8281, 7161.0f},
+        {"NUP", "NUPTSE (7,861m)",          27.9664, 86.8897, 7861.0f},
+        {"ISL", "ISLAND PEAK (6,189m)",     27.9219, 86.9358, 6189.0f},
+        {"BAR", "BARUNTSE (7,129m)",        27.8714, 86.9803, 7129.0f},
+        {"MER", "MERA PEAK (6,476m)",       27.7094, 86.8683, 6476.0f},
+        {"KAL", "KALA PATTHAR (5,644m)",    27.9958, 86.8284, 5644.0f},
+        {"MAC", "MACHAPUCHARE (6,993m)",    28.4950, 83.9492, 6993.0f},
+        {"TRG", "TRANGO TOWERS (6,286m)",   35.7667, 76.1833, 6286.0f},
+        {"RAK", "RAKAPOSHI (7,788m)",       36.1425, 74.4914, 7788.0f},
+    };
+    return kFamous;
+}
+
 bool HimalayaAtlas::findPeakByCode(const std::string& code, HimalayaPeak& outPeak) {
     std::string up = code;
     for (char& c : up) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-    for (const auto& p : eightThousanders()) {
+    for (const auto& p : famousPeaks()) {
         if (up == p.shortCode) {
+            outPeak = p;
+            return true;
+        }
+    }
+    for (const auto& p : famousPeaks()) {
+        std::string nm(p.name);
+        if (nm.find(up) != std::string::npos) {
             outPeak = p;
             return true;
         }
