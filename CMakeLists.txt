@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(RocollyFoxyEngine VERSION 1.0.0 LANGUAGES CXX)
+project(RocollyFoxyEngine VERSION 1.1.0 LANGUAGES CXX)
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
@@ -83,7 +83,7 @@ target_compile_definitions(rfe_engine PUBLIC
     GLM_FORCE_RADIANS
     GLM_FORCE_DEPTH_ZERO_TO_ONE
     RFE_VERSION_MAJOR=1
-    RFE_VERSION_MINOR=0
+    RFE_VERSION_MINOR=1
     RFE_VERSION_PATCH=0
     RFE_SLANGC_PATH="${SLANGC_EXECUTABLE}"
     $<BUILD_INTERFACE:RFE_ENGINE_SHADER_DIR="${RFE_SHADER_INCLUDE_DIR}">
