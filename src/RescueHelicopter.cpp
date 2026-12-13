@@ -63,6 +63,8 @@ bool RescueHelicopter::consumeRadioCallout(std::string& outBanner) {
 
 void RescueHelicopter::update(float dt, const Terrain& terrain, const WeatherState& weather, double sunElevationY) {
     if (!state_.active) return;
+    if (!std::isfinite(dt) || dt <= 0.0f) return;
+    dt = std::min(dt, 0.25f);
 
     state_.rotorAngle = std::fmod(state_.rotorAngle + dt * 29.5f, 6.2831853f);
     state_.strobePhase = std::fmod(state_.strobePhase + dt * 2.8f, 1.0f);
@@ -160,7 +162,7 @@ void RescueHelicopter::update(float dt, const Terrain& terrain, const WeatherSta
     (void)prevVel;
 
     // Dynamic sweeping searchlight active at dusk/night, storms, or during emergency hover-search
-    state_.searchlightOn = (sunElevationY < 0.22) || (weather.overcast > 0.50f) || (weather.fogDensity > 0.0004f)
+    state_.searchlightOn = (sunElevationY < 0.22) || (weather.overcast > 0.50f) || (weather.fogDensity > 0.30f)
                         || (state_.state == HeliState::HoverSearch) || (state_.state == HeliState::EmergencyApproach);
     glm::vec3 fwd(std::sin(state_.yaw), 0.0f, std::cos(state_.yaw));
     glm::vec3 right(std::cos(state_.yaw), 0.0f, -std::sin(state_.yaw));

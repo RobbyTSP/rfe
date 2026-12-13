@@ -120,7 +120,7 @@ public float4 rfeRaymarchWeather(
         float rainDens = 0.0;
         if (rainIntensity > 0.01) {
             float3 rainP = p;
-            rainP.x -= p.y * (windSpeed * 0.025);
+            rainP.x += p.y * (windSpeed * 0.025);
             rainP.y += time * 24.0;
             rainP.x -= time * windSpeed * 0.65;
             float rStreak = wNoise3(rainP * float3(1.8, 0.14, 1.8));
@@ -149,7 +149,8 @@ public float4 rfeRaymarchWeather(
             float stepExt = exp(-d * ds);
             float3 col = lightCol;
             if (snowDens > rainDens) {
-                col = lerp(col, float3(0.92, 0.95, 1.00) * (0.55 + 0.55 * length(sunColor) * 0.5 + flashIntensity), 0.55);
+                float3 snowLit = float3(0.92, 0.95, 1.00) * (length(lightCol) * 0.85 + 0.015);
+                col = lerp(col, snowLit, 0.55);
             }
             accum += trans * col * (1.0 - stepExt);
             trans *= stepExt;

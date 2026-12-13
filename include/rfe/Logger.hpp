@@ -12,6 +12,9 @@ public:
     bool init(const std::string& path = "debug.log");
     void shutdown();
 
+#if defined(__GNUC__) || defined(__clang__)
+    __attribute__((format(printf, 3, 4)))
+#endif
     void log(const char* tag, const char* fmt, ...);
 
 private:

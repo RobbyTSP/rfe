@@ -29,7 +29,10 @@ void ClimberSystem::init(const Terrain& terrain, uint32_t teamCount) {
         route_.push_back({xz, accum, lm.isCamp});
     }
     totalRouteLenM_ = accum;
-    if (totalRouteLenM_ < 50.0f) return;
+    if (totalRouteLenM_ < 80.0f) {
+        clear();
+        return;
+    }
 
     const glm::vec4 suitPalette[4] = {
         {0.92f, 0.16f, 0.14f, 1.0f}, // Sherpa Expedition Red
@@ -46,7 +49,8 @@ void ClimberSystem::init(const Terrain& terrain, uint32_t teamCount) {
     for (uint32_t t = 0; t < teams; ++t) {
         // Place team 0 right near Base Camp -> Camp I trail so player encounters them immediately!
         float startFrac = (t == 0) ? 0.015f : (0.14f + 0.24f * static_cast<float>(t - 1));
-        float leadDist = std::clamp(startFrac * totalRouteLenM_, 28.0f, totalRouteLenM_ - 40.0f);
+        float maxLead = std::max(28.0f, totalRouteLenM_ - 40.0f);
+        float leadDist = std::clamp(startFrac * totalRouteLenM_, 28.0f, maxLead);
 
         for (uint32_t m = 0; m < kMembersPerTeam; ++m) {
             NpcClimber c{};
@@ -113,11 +117,14 @@ float ClimberSystem::nearestCampDistM(float distM) const {
 
 void ClimberSystem::update(float dt, const Terrain& terrain, const WeatherState& weather, double sunElevationY) {
     if (climbers_.empty() || route_.empty()) return;
+    if (!std::isfinite(dt) || dt <= 0.0f) return;
+    dt = std::min(dt, 0.25f);
 
-    bool severeStorm = (weather.windSpeedMs > 22.0f || weather.snowIntensity > 0.65f || weather.fogDensity > 0.00085f);
-    bool lampsNeeded = (sunElevationY < 0.14) || (weather.overcast > 0.65f) || (weather.fogDensity > 0.00045f) || severeStorm;
+    bool severeStorm = (weather.windSpeedMs > 22.0f || weather.snowIntensity > 0.65f || weather.fogDensity > 0.60f);
+    bool lampsNeeded = (sunElevationY < 0.14) || (weather.overcast > 0.65f) || (weather.fogDensity > 0.30f) || severeStorm;
 
     constexpr float kRopeSpacingM = 5.6f;
+    float teamMoveSign = 1.0f;
 
     // Update lead Sherpa of each team first; roped teammates follow seamlessly at rope spacing!
     for (size_t i = 0; i < climbers_.size(); ++i) {
@@ -185,13 +192,19 @@ void ClimberSystem::update(float dt, const Terrain& terrain, const WeatherState&
             xz += perp * lateral;
             float y = terrain.sampleMeshHeight(xz.x, xz.y);
             c.pos = glm::vec3(xz.x, y, xz.y);
-            glm::vec2 faceDir = (moveSign < 0.0f) ? -tanDir : tanDir;
-            c.yaw = std::atan2(faceDir.x, faceDir.y);
+            if (speed > 0.01f) {
+                glm::vec2 faceDir = (moveSign < 0.0f) ? -tanDir : tanDir;
+                c.yaw = std::atan2(faceDir.x, faceDir.y);
+                teamMoveSign = moveSign;
+            } else {
+                glm::vec2 curFace(std::sin(c.yaw), std::cos(c.yaw));
+                teamMoveSign = (glm::dot(curFace, tanDir) < 0.0f) ? -1.0f : 1.0f;
+            }
         } else {
             // Roped teammates follow their team's lead Sherpa along the exact route
             const auto& lead = climbers_[i - c.memberIndex];
             c.state = lead.state;
-            float desiredDist = std::clamp(lead.routeDistM - static_cast<float>(c.memberIndex) * kRopeSpacingM,
+            float desiredDist = std::clamp(lead.routeDistM - teamMoveSign * static_cast<float>(c.memberIndex) * kRopeSpacingM,
                                            8.0f, totalRouteLenM_);
             float diff = desiredDist - c.routeDistM;
             float step = std::clamp(diff, -3.5f * dt, 3.5f * dt);

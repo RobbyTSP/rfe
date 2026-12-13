@@ -13,7 +13,7 @@ namespace rfe {
 class MaterialTextures {
 public:
     MaterialTextures() = default;
-    ~MaterialTextures() = default;
+    ~MaterialTextures();
 
     // Synchronous initialization (loads/generates 4K BC7/KTX2 or RGBA8 immediately)
     bool init(const VulkanContext& vk, uint32_t resolution = 4096);

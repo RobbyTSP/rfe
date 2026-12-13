@@ -83,6 +83,7 @@ bool Window::init(const std::string& title, uint32_t width, uint32_t height) {
     windowedW_ = width;
     windowedH_ = height;
     fullscreen_ = false;
+    shouldClose_ = false;
 
     display_ = XOpenDisplay(nullptr);
     if (!display_) {
@@ -168,7 +169,7 @@ bool Window::init(const std::string& title, uint32_t width, uint32_t height) {
     XSetClassHint(display_, window_, &classHint);
 
     Atom netWmPid = XInternAtom(display_, "_NET_WM_PID", False);
-    uint32_t pidVal = static_cast<uint32_t>(getpid());
+    unsigned long pidVal = static_cast<unsigned long>(getpid());
     XChangeProperty(display_, window_, netWmPid, XA_CARDINAL, 32, PropModeReplace,
                     reinterpret_cast<const unsigned char*>(&pidVal), 1);
 
@@ -293,6 +294,7 @@ void Window::setMouseCaptured(bool captured) {
 
 void Window::pollEvents(WindowEvents& outEvents, const std::function<void(Key)>& onKeyPress) {
     outEvents = WindowEvents{};
+    if (shouldClose_) outEvents.quit = true;
     if (!display_) return;
 
     while (XPending(display_) > 0) {
@@ -321,6 +323,7 @@ void Window::pollEvents(WindowEvents& outEvents, const std::function<void(Key)>&
         switch (ev.type) {
             case ClientMessage:
                 if (static_cast<Atom>(ev.xclient.data.l[0]) == wmDelete_) {
+                    shouldClose_ = true;
                     outEvents.quit = true;
                 } else if (netWmPing_ && static_cast<Atom>(ev.xclient.data.l[0]) == netWmPing_) {
                     // Respond to EWMH _NET_WM_PING so Linux compositors always know RFE is responsive
@@ -332,23 +335,35 @@ void Window::pollEvents(WindowEvents& outEvents, const std::function<void(Key)>&
                 }
                 break;
 
+            case DestroyNotify:
+                shouldClose_ = true;
+                outEvents.quit = true;
+                break;
+
             case MapNotify:
                 if (mouseCaptured_) {
                     XDefineCursor(display_, window_, hiddenCursor_);
-                    XGrabPointer(display_, window_, True,
-                                 ButtonPressMask | ButtonReleaseMask | PointerMotionMask,
-                                 GrabModeAsync, GrabModeAsync, window_, hiddenCursor_, CurrentTime);
+                    int res = XGrabPointer(display_, window_, True,
+                                           ButtonPressMask | ButtonReleaseMask | PointerMotionMask,
+                                           GrabModeAsync, GrabModeAsync, window_, hiddenCursor_, CurrentTime);
+                    if (res != GrabSuccess) {
+                        XUndefineCursor(display_, window_);
+                        mouseCaptured_ = false;
+                    }
+                    XFlush(display_);
                 }
                 break;
 
-            case ConfigureNotify:
-                if (static_cast<uint32_t>(ev.xconfigure.width) != width_ ||
-                    static_cast<uint32_t>(ev.xconfigure.height) != height_) {
-                    width_ = static_cast<uint32_t>(ev.xconfigure.width);
-                    height_ = static_cast<uint32_t>(ev.xconfigure.height);
+            case ConfigureNotify: {
+                uint32_t newW = static_cast<uint32_t>(std::max(0, ev.xconfigure.width));
+                uint32_t newH = static_cast<uint32_t>(std::max(0, ev.xconfigure.height));
+                if (newW != width_ || newH != height_) {
+                    width_ = newW;
+                    height_ = newH;
                     outEvents.resized = true;
                 }
                 break;
+            }
 
             case FocusIn:
                 hasFocus_ = true;
@@ -438,13 +453,43 @@ void Window::pollEvents(WindowEvents& outEvents, const std::function<void(Key)>&
 
 void Window::waitEvent() {
     if (!display_) return;
-    XEvent ev;
-    // Peek without dropping ClientMessage/KeyRelease/FocusOut events; consume only ConfigureNotify
-    XPeekEvent(display_, &ev);
-    if (ev.type == ConfigureNotify) {
-        XNextEvent(display_, &ev);
-        width_ = static_cast<uint32_t>(ev.xconfigure.width);
-        height_ = static_cast<uint32_t>(ev.xconfigure.height);
+    XEvent ev{};
+    XNextEvent(display_, &ev);
+    switch (ev.type) {
+        case ConfigureNotify:
+            width_ = static_cast<uint32_t>(std::max(0, ev.xconfigure.width));
+            height_ = static_cast<uint32_t>(std::max(0, ev.xconfigure.height));
+            break;
+
+        case ClientMessage:
+            if (static_cast<Atom>(ev.xclient.data.l[0]) == wmDelete_) {
+                shouldClose_ = true;
+            } else if (netWmPing_ && static_cast<Atom>(ev.xclient.data.l[0]) == netWmPing_) {
+                XEvent reply = ev;
+                reply.xclient.window = RootWindow(display_, DefaultScreen(display_));
+                XSendEvent(display_, reply.xclient.window, False,
+                           SubstructureNotifyMask | SubstructureRedirectMask, &reply);
+                XFlush(display_);
+            }
+            break;
+
+        case DestroyNotify:
+            shouldClose_ = true;
+            break;
+
+        case FocusIn:
+            hasFocus_ = true;
+            break;
+
+        case FocusOut:
+            hasFocus_ = false;
+            setMouseCaptured(false);
+            std::memset(keys_, 0, sizeof(keys_));
+            std::memset(mouseButtons_, 0, sizeof(mouseButtons_));
+            break;
+
+        default:
+            break;
     }
 }
 

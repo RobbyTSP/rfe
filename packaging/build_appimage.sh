@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # ============================================================================
-# RFE Beta 0.9.8 — Linux AppImage Packaging Script (100% Native X11 + Vulkan)
+# RFE 0.9.9 RC — Linux AppImage Packaging Script (100% Native X11 + Vulkan)
 # Usage: ./packaging/build_appimage.sh <game_build_dir> [output_dir]
 # ============================================================================
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-BUILD_DIR="${1:-/home/robby/24/build}"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+BUILD_DIR="${1:-${REPO_ROOT}/build}"
 OUT_DIR="${2:-${BUILD_DIR}/dist}"
 APPDIR="${OUT_DIR}/RFE.AppDir"
 
@@ -32,15 +33,16 @@ cp "${SCRIPT_DIR}/rfe.svg"     "${APPDIR}/usr/share/icons/hicolor/scalable/apps/
 cat > "${APPDIR}/AppRun" << 'EOF'
 #!/usr/bin/env bash
 HERE="$(dirname "$(readlink -f "$0")")"
-cd "${HERE}/usr/bin"
+export RFE_APPDIR="${HERE}/usr/bin"
+export PATH="${HERE}/usr/bin:${PATH}"
 exec "${HERE}/usr/bin/everest_1to1" "$@"
 EOF
 chmod +x "${APPDIR}/AppRun"
 
 if command -v appimagetool >/dev/null 2>&1; then
-    ARCH=x86_64 appimagetool "${APPDIR}" "${OUT_DIR}/RFE-0.9.8-x86_64.AppImage"
-    echo "[RFE Packaging] Built AppImage -> ${OUT_DIR}/RFE-0.9.8-x86_64.AppImage"
+    ARCH=x86_64 appimagetool "${APPDIR}" "${OUT_DIR}/RFE-0.9.9-rc-x86_64.AppImage"
+    echo "[RFE Packaging] Built AppImage -> ${OUT_DIR}/RFE-0.9.9-rc-x86_64.AppImage"
 else
-    tar -czf "${OUT_DIR}/RFE-0.9.8-AppDir-linux-x86_64.tar.gz" -C "${OUT_DIR}" RFE.AppDir
-    echo "[RFE Packaging] 'appimagetool' not installed -> archived ready AppDir to ${OUT_DIR}/RFE-0.9.8-AppDir-linux-x86_64.tar.gz"
+    tar -czf "${OUT_DIR}/RFE-0.9.9-rc-AppDir-linux-x86_64.tar.gz" -C "${OUT_DIR}" RFE.AppDir
+    echo "[RFE Packaging] 'appimagetool' not installed -> archived ready AppDir to ${OUT_DIR}/RFE-0.9.9-rc-AppDir-linux-x86_64.tar.gz"
 fi

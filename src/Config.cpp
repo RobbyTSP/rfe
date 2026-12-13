@@ -3,10 +3,15 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
+#include <climits>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
+#include <utility>
+#include <vector>
 
 namespace rfe {
 namespace {
@@ -29,6 +34,68 @@ bool parseBool(const std::string& v, bool fallback) {
     if (l == "1" || l == "true" || l == "yes" || l == "on") return true;
     if (l == "0" || l == "false" || l == "no" || l == "off") return false;
     return fallback;
+}
+
+std::string cleanValue(const std::string& raw) {
+    std::string s = trim(raw);
+    char quote = '\0';
+    for (size_t i = 0; i < s.size(); ++i) {
+        const char c = s[i];
+        if (quote != '\0') {
+            if (c == quote) quote = '\0';
+        } else {
+            if (c == '"' || c == '\'') {
+                quote = c;
+            } else if (c == '#' || c == ';') {
+                s.resize(i);
+                break;
+            }
+        }
+    }
+    s = trim(s);
+    if (s.size() >= 2 && ((s.front() == '"' && s.back() == '"') || (s.front() == '\'' && s.back() == '\''))) {
+        s = s.substr(1, s.size() - 2);
+    }
+    return s;
+}
+
+bool parseFiniteFloat(const std::string& s, float& out) {
+    if (s.empty()) return false;
+    errno = 0;
+    char* endptr = nullptr;
+    const char* str = s.c_str();
+    float v = std::strtof(str, &endptr);
+    if (endptr == str || *endptr != '\0' || errno == ERANGE || !std::isfinite(v)) {
+        return false;
+    }
+    out = v;
+    return true;
+}
+
+bool parseFiniteDouble(const std::string& s, double& out) {
+    if (s.empty()) return false;
+    errno = 0;
+    char* endptr = nullptr;
+    const char* str = s.c_str();
+    double v = std::strtod(str, &endptr);
+    if (endptr == str || *endptr != '\0' || errno == ERANGE || !std::isfinite(v)) {
+        return false;
+    }
+    out = v;
+    return true;
+}
+
+bool parseInt(const std::string& s, int& out) {
+    if (s.empty()) return false;
+    errno = 0;
+    char* endptr = nullptr;
+    const char* str = s.c_str();
+    long v = std::strtol(str, &endptr, 10);
+    if (endptr == str || *endptr != '\0' || errno == ERANGE || v < INT_MIN || v > INT_MAX) {
+        return false;
+    }
+    out = static_cast<int>(v);
+    return true;
 }
 
 } // namespace
@@ -85,6 +152,7 @@ bool Config::loadSettings(const std::string& iniPath, EngineSettings& outSetting
     std::ifstream f(iniPath);
     if (!f) return false;
 
+    std::vector<std::pair<std::string, std::string>> entries;
     std::string line;
     while (std::getline(f, line)) {
         std::string t = trim(line);
@@ -92,18 +160,30 @@ bool Config::loadSettings(const std::string& iniPath, EngineSettings& outSetting
         size_t eq = t.find('=');
         if (eq == std::string::npos) continue;
         std::string key = toLower(trim(t.substr(0, eq)));
-        std::string val = trim(t.substr(eq + 1));
+        std::string val = cleanValue(t.substr(eq + 1));
+        entries.emplace_back(std::move(key), std::move(val));
+    }
 
+    // First pass: apply preset so explicit per-key overrides are never clobbered
+    for (const auto& [key, val] : entries) {
+        if (key == "preset") {
+            applyPreset(outSettings, parsePreset(val));
+        }
+    }
+
+    // Second pass: apply all other keys with strict finite/numeric validation
+    for (const auto& [key, val] : entries) {
+        if (key == "preset") continue;
+        float fv = 0.0f;
         if (key == "fullscreen") outSettings.fullscreen = parseBool(val, outSettings.fullscreen);
-        else if (key == "uiscale") outSettings.uiScale = std::clamp(std::strtof(val.c_str(), nullptr), 0.0f, 2.5f);
-        else if (key == "preset") applyPreset(outSettings, parsePreset(val));
+        else if (key == "uiscale") { if (parseFiniteFloat(val, fv)) outSettings.uiScale = std::clamp(fv, 0.0f, 2.5f); }
         else if (key == "cloudsenabled") outSettings.cloudsEnabled = parseBool(val, outSettings.cloudsEnabled);
-        else if (key == "exposurebias") outSettings.exposureBias = std::clamp(std::strtof(val.c_str(), nullptr), 0.5f, 2.0f);
-        else if (key == "bloomintensity") outSettings.bloomIntensity = std::clamp(std::strtof(val.c_str(), nullptr), 0.0f, 1.0f);
-        else if (key == "sharpness") outSettings.sharpness = std::clamp(std::strtof(val.c_str(), nullptr), 0.0f, 1.0f);
-        else if (key == "instanceddrawdist") outSettings.instancedDrawDist = std::clamp(std::strtof(val.c_str(), nullptr), 500.0f, 6000.0f);
-        else if (key == "mastervolume") outSettings.masterVolume = std::clamp(std::strtof(val.c_str(), nullptr), 0.0f, 1.5f);
-        else if (key == "mountain") outSettings.mountainId = toLower(val);
+        else if (key == "exposurebias") { if (parseFiniteFloat(val, fv)) outSettings.exposureBias = std::clamp(fv, 0.5f, 2.0f); }
+        else if (key == "bloomintensity") { if (parseFiniteFloat(val, fv)) outSettings.bloomIntensity = std::clamp(fv, 0.0f, 1.0f); }
+        else if (key == "sharpness") { if (parseFiniteFloat(val, fv)) outSettings.sharpness = std::clamp(fv, 0.0f, 1.0f); }
+        else if (key == "instanceddrawdist") { if (parseFiniteFloat(val, fv)) outSettings.instancedDrawDist = std::clamp(fv, 500.0f, 6000.0f); }
+        else if (key == "mastervolume") { if (parseFiniteFloat(val, fv)) outSettings.masterVolume = std::clamp(fv, 0.0f, 1.5f); }
+        else if (key == "mountain" && !val.empty()) outSettings.mountainId = toLower(val);
     }
 
     RFE_LOG("Config", "Loaded settings from '%s' (preset=%s, mountain=%s, fullscreen=%d)",
@@ -188,30 +268,39 @@ bool Config::loadExpedition(const std::string& savePath, ExpeditionSaveData& out
         size_t eq = t.find('=');
         if (eq == std::string::npos) continue;
         std::string key = toLower(trim(t.substr(0, eq)));
-        std::string val = trim(t.substr(eq + 1));
+        std::string val = cleanValue(t.substr(eq + 1));
 
-        if (key == "mountain") outSave.mountainId = toLower(val);
-        else if (key == "posx") outSave.pos.x = std::strtof(val.c_str(), nullptr);
-        else if (key == "posy") outSave.pos.y = std::strtof(val.c_str(), nullptr);
-        else if (key == "posz") outSave.pos.z = std::strtof(val.c_str(), nullptr);
-        else if (key == "yaw") outSave.yaw = std::strtod(val.c_str(), nullptr);
-        else if (key == "pitch") outSave.pitch = std::strtod(val.c_str(), nullptr);
-        else if (key == "movemode") outSave.moveMode = std::atoi(val.c_str());
-        else if (key == "oxygen") outSave.oxygen = std::clamp(std::strtof(val.c_str(), nullptr), 0.0f, 100.0f);
-        else if (key == "bodytempc") outSave.bodyTempC = std::clamp(std::strtof(val.c_str(), nullptr), 30.0f, 38.0f);
-        else if (key == "stamina") outSave.stamina = std::clamp(std::strtof(val.c_str(), nullptr), 0.0f, 100.0f);
-        else if (key == "o2bottles") outSave.o2Bottles = std::clamp(std::atoi(val.c_str()), 0, 20);
-        else if (key == "teathermos") outSave.teaThermos = std::clamp(std::atoi(val.c_str()), 0, 20);
-        else if (key == "flarecount") outSave.flareCount = std::clamp(std::atoi(val.c_str()), 0, 20);
-        else if (key == "acclimatizationm") outSave.acclimatizationM = std::strtof(val.c_str(), nullptr);
-        else if (key == "amsseverity") outSave.amsSeverity = std::clamp(std::strtof(val.c_str(), nullptr), 0.0f, 1.0f);
-        else if (key == "solarhour") outSave.solarHour = std::strtod(val.c_str(), nullptr);
-        else if (key == "weathertype") outSave.weatherType = std::clamp(std::atoi(val.c_str()), 0, 6);
-        else if (key == "headlampon") outSave.headlampOn = parseBool(val, false);
-        else if (key == "radiobeaconon") outSave.radioBeaconOn = parseBool(val, false);
+        float fv = 0.0f;
+        double dv = 0.0;
+        int iv = 0;
+
+        if (key == "mountain" && !val.empty()) outSave.mountainId = toLower(val);
+        else if (key == "posx") { if (parseFiniteFloat(val, fv)) outSave.pos.x = fv; }
+        else if (key == "posy") { if (parseFiniteFloat(val, fv)) outSave.pos.y = fv; }
+        else if (key == "posz") { if (parseFiniteFloat(val, fv)) outSave.pos.z = fv; }
+        else if (key == "yaw") { if (parseFiniteDouble(val, dv)) outSave.yaw = dv; }
+        else if (key == "pitch") { if (parseFiniteDouble(val, dv)) outSave.pitch = dv; }
+        else if (key == "movemode") { if (parseInt(val, iv)) outSave.moveMode = iv; }
+        else if (key == "oxygen") { if (parseFiniteFloat(val, fv)) outSave.oxygen = std::clamp(fv, 0.0f, 100.0f); }
+        else if (key == "bodytempc") { if (parseFiniteFloat(val, fv)) outSave.bodyTempC = std::clamp(fv, 30.0f, 38.0f); }
+        else if (key == "stamina") { if (parseFiniteFloat(val, fv)) outSave.stamina = std::clamp(fv, 0.0f, 100.0f); }
+        else if (key == "o2bottles") { if (parseInt(val, iv)) outSave.o2Bottles = std::clamp(iv, 0, 20); }
+        else if (key == "teathermos") { if (parseInt(val, iv)) outSave.teaThermos = std::clamp(iv, 0, 20); }
+        else if (key == "flarecount") { if (parseInt(val, iv)) outSave.flareCount = std::clamp(iv, 0, 20); }
+        else if (key == "acclimatizationm") { if (parseFiniteFloat(val, fv)) outSave.acclimatizationM = fv; }
+        else if (key == "amsseverity") { if (parseFiniteFloat(val, fv)) outSave.amsSeverity = std::clamp(fv, 0.0f, 1.0f); }
+        else if (key == "solarhour") { if (parseFiniteDouble(val, dv)) outSave.solarHour = dv; }
+        else if (key == "weathertype") { if (parseInt(val, iv)) outSave.weatherType = std::clamp(iv, 0, 6); }
+        else if (key == "headlampon") outSave.headlampOn = parseBool(val, outSave.headlampOn);
+        else if (key == "radiobeaconon") outSave.radioBeaconOn = parseBool(val, outSave.radioBeaconOn);
         else if (key.rfind("flag", 0) == 0 && key != "flagcount") {
+            size_t c1 = val.find(',');
+            size_t c2 = (c1 != std::string::npos) ? val.find(',', c1 + 1) : std::string::npos;
             float fx = 0.0f, fy = 0.0f, fz = 0.0f;
-            if (std::sscanf(val.c_str(), "%f,%f,%f", &fx, &fy, &fz) == 3) {
+            if (c1 != std::string::npos && c2 != std::string::npos &&
+                parseFiniteFloat(trim(val.substr(0, c1)), fx) &&
+                parseFiniteFloat(trim(val.substr(c1 + 1, c2 - c1 - 1)), fy) &&
+                parseFiniteFloat(trim(val.substr(c2 + 1)), fz)) {
                 outSave.flags.emplace_back(fx, fy, fz);
             }
         }

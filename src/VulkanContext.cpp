@@ -279,6 +279,7 @@ bool VulkanContext::createInstance(bool requestValidation) {
         auto pfnCreate = reinterpret_cast<PFN_vkCreateDebugUtilsMessengerEXT>(
             vkGetInstanceProcAddr(instance_, "vkCreateDebugUtilsMessengerEXT"));
         if (pfnCreate) {
+            dbgCI.pNext = nullptr;
             pfnCreate(instance_, &dbgCI, nullptr, &debugMessenger_);
         }
     }
@@ -326,12 +327,20 @@ bool VulkanContext::pickPhysicalDevice() {
         std::vector<VkQueueFamilyProperties> qProps(qCount);
         vkGetPhysicalDeviceQueueFamilyProperties(dev, &qCount, qProps.data());
 
-        int gFam = -1, pFam = -1;
+        int gFam = -1, pFam = -1, unifiedFam = -1;
         for (uint32_t i = 0; i < qCount; ++i) {
-            if (qProps[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) gFam = static_cast<int>(i);
+            bool hasGraphics = (qProps[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0;
             VkBool32 present = VK_FALSE;
             vkGetPhysicalDeviceSurfaceSupportKHR(dev, i, surface_, &present);
-            if (present) pFam = static_cast<int>(i);
+            if (hasGraphics && present && unifiedFam < 0) {
+                unifiedFam = static_cast<int>(i);
+            }
+            if (hasGraphics && gFam < 0) gFam = static_cast<int>(i);
+            if (present && pFam < 0) pFam = static_cast<int>(i);
+        }
+        if (unifiedFam >= 0) {
+            gFam = unifiedFam;
+            pFam = unifiedFam;
         }
         if (gFam < 0 || pFam < 0) continue;
 
@@ -840,8 +849,23 @@ bool VulkanContext::createDepthResources() {
     ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
     ai.allocationSize = memReq.size;
     ai.memoryTypeIndex = findMemoryType(memReq.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (vkAllocateMemory(device_, &ai, nullptr, &depthMemory_) != VK_SUCCESS) return false;
-    vkBindImageMemory(device_, depthImage_, depthMemory_, 0);
+    if (ai.memoryTypeIndex == UINT32_MAX) {
+        vkDestroyImage(device_, depthImage_, nullptr);
+        depthImage_ = VK_NULL_HANDLE;
+        return false;
+    }
+    if (vkAllocateMemory(device_, &ai, nullptr, &depthMemory_) != VK_SUCCESS) {
+        vkDestroyImage(device_, depthImage_, nullptr);
+        depthImage_ = VK_NULL_HANDLE;
+        return false;
+    }
+    if (vkBindImageMemory(device_, depthImage_, depthMemory_, 0) != VK_SUCCESS) {
+        vkDestroyImage(device_, depthImage_, nullptr);
+        vkFreeMemory(device_, depthMemory_, nullptr);
+        depthImage_ = VK_NULL_HANDLE;
+        depthMemory_ = VK_NULL_HANDLE;
+        return false;
+    }
 
     VkImageViewCreateInfo vci{};
     vci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
@@ -1045,9 +1069,23 @@ bool VulkanContext::createHdrResources() {
         ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
         ai.allocationSize = req.size;
         ai.memoryTypeIndex = findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        if (ai.memoryTypeIndex == UINT32_MAX) return false;
-        if (vkAllocateMemory(device_, &ai, nullptr, &mem) != VK_SUCCESS) return false;
-        vkBindImageMemory(device_, img, mem, 0);
+        if (ai.memoryTypeIndex == UINT32_MAX) {
+            vkDestroyImage(device_, img, nullptr);
+            img = VK_NULL_HANDLE;
+            return false;
+        }
+        if (vkAllocateMemory(device_, &ai, nullptr, &mem) != VK_SUCCESS) {
+            vkDestroyImage(device_, img, nullptr);
+            img = VK_NULL_HANDLE;
+            return false;
+        }
+        if (vkBindImageMemory(device_, img, mem, 0) != VK_SUCCESS) {
+            vkDestroyImage(device_, img, nullptr);
+            vkFreeMemory(device_, mem, nullptr);
+            img = VK_NULL_HANDLE;
+            mem = VK_NULL_HANDLE;
+            return false;
+        }
 
         VkImageViewCreateInfo vci{};
         vci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
@@ -1097,6 +1135,7 @@ bool VulkanContext::createHdrResources() {
     // Initialize both cloud history images into SHADER_READ_ONLY_OPTIMAL so frame 0 history sampling is 100% validation-clean
     {
         VkCommandBuffer icmd = beginSingleTimeCommands();
+        if (icmd == VK_NULL_HANDLE) return false;
         for (int i = 0; i < 2; ++i) {
             cmdImageBarrier(icmd, cloudImages_[i],
                             VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
@@ -1159,36 +1198,46 @@ bool VulkanContext::createTimestampQueries() {
 
 void VulkanContext::readBackTimestamps(uint32_t frameIdx) {
     if (!timestampsSupported_ || !timestampPoolRecorded_[frameIdx]) return;
-    uint64_t ts[kTimestampQueriesPerFrame]{};
+    uint64_t ts[kTimestampQueriesPerFrame * 2]{};
     VkResult res = vkGetQueryPoolResults(
         device_, timestampPools_[frameIdx], 0, kTimestampQueriesPerFrame,
-        sizeof(ts), ts, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT
+        sizeof(ts), ts, sizeof(uint64_t) * 2,
+        VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT
     );
-    if (res != VK_SUCCESS) return;
+    if (res != VK_SUCCESS && res != VK_NOT_READY) return;
 
-    auto deltaMs = [&](uint32_t qStart, uint32_t qEnd) -> float {
-        if (ts[qEnd] < ts[qStart]) return 0.0f;
-        double ns = static_cast<double>(ts[qEnd] - ts[qStart]) * static_cast<double>(timestampPeriodNs_);
-        return static_cast<float>(ns * 1e-6);
+    auto deltaMs = [&](uint32_t qStart, uint32_t qEnd, float& outVal) -> bool {
+        uint64_t availStart = ts[qStart * 2 + 1];
+        uint64_t availEnd   = ts[qEnd   * 2 + 1];
+        if (availStart == 0 || availEnd == 0) return false;
+        uint64_t tStart = ts[qStart * 2];
+        uint64_t tEnd   = ts[qEnd   * 2];
+        if (tEnd < tStart) {
+            outVal = 0.0f;
+            return true;
+        }
+        double ns = static_cast<double>(tEnd - tStart) * static_cast<double>(timestampPeriodNs_);
+        outVal = static_cast<float>(ns * 1e-6);
+        return true;
     };
 
-    float totalMs  = deltaMs(0, 1);
-    float cloudsMs = deltaMs(2 + 2 * static_cast<uint32_t>(GpuPass::CloudsV2),   3 + 2 * static_cast<uint32_t>(GpuPass::CloudsV2));
-    float terrMs   = deltaMs(2 + 2 * static_cast<uint32_t>(GpuPass::Terrain),    3 + 2 * static_cast<uint32_t>(GpuPass::Terrain));
-    float meshMs   = deltaMs(2 + 2 * static_cast<uint32_t>(GpuPass::Meshes),     3 + 2 * static_cast<uint32_t>(GpuPass::Meshes));
-    float skyMs    = deltaMs(2 + 2 * static_cast<uint32_t>(GpuPass::SkyAndSnow), 3 + 2 * static_cast<uint32_t>(GpuPass::SkyAndSnow));
-    float bloomMs  = deltaMs(2 + 2 * static_cast<uint32_t>(GpuPass::Bloom),      3 + 2 * static_cast<uint32_t>(GpuPass::Bloom));
-    float postMs   = deltaMs(2 + 2 * static_cast<uint32_t>(GpuPass::PostAndHud), 3 + 2 * static_cast<uint32_t>(GpuPass::PostAndHud));
-
     float alpha = gpuTimings_.valid ? 0.12f : 1.0f;
-    gpuTimings_.totalGpuMs = gpuTimings_.totalGpuMs * (1.0f - alpha) + totalMs * alpha;
-    gpuTimings_.cloudsMs   = gpuTimings_.cloudsMs   * (1.0f - alpha) + cloudsMs * alpha;
-    gpuTimings_.terrainMs  = gpuTimings_.terrainMs  * (1.0f - alpha) + terrMs * alpha;
-    gpuTimings_.meshesMs   = gpuTimings_.meshesMs   * (1.0f - alpha) + meshMs * alpha;
-    gpuTimings_.skySnowMs  = gpuTimings_.skySnowMs  * (1.0f - alpha) + skyMs * alpha;
-    gpuTimings_.bloomMs    = gpuTimings_.bloomMs    * (1.0f - alpha) + bloomMs * alpha;
-    gpuTimings_.postHudMs  = gpuTimings_.postHudMs  * (1.0f - alpha) + postMs * alpha;
-    gpuTimings_.valid = true;
+    auto updateTiming = [&](uint32_t qStart, uint32_t qEnd, float& field) -> bool {
+        float val = 0.0f;
+        if (!deltaMs(qStart, qEnd, val)) return false;
+        field = gpuTimings_.valid ? (field * (1.0f - alpha) + val * alpha) : val;
+        return true;
+    };
+
+    bool anyValid = false;
+    anyValid |= updateTiming(0, 1, gpuTimings_.totalGpuMs);
+    anyValid |= updateTiming(2 + 2 * static_cast<uint32_t>(GpuPass::CloudsV2),   3 + 2 * static_cast<uint32_t>(GpuPass::CloudsV2),   gpuTimings_.cloudsMs);
+    anyValid |= updateTiming(2 + 2 * static_cast<uint32_t>(GpuPass::Terrain),    3 + 2 * static_cast<uint32_t>(GpuPass::Terrain),    gpuTimings_.terrainMs);
+    anyValid |= updateTiming(2 + 2 * static_cast<uint32_t>(GpuPass::Meshes),     3 + 2 * static_cast<uint32_t>(GpuPass::Meshes),     gpuTimings_.meshesMs);
+    anyValid |= updateTiming(2 + 2 * static_cast<uint32_t>(GpuPass::SkyAndSnow), 3 + 2 * static_cast<uint32_t>(GpuPass::SkyAndSnow), gpuTimings_.skySnowMs);
+    anyValid |= updateTiming(2 + 2 * static_cast<uint32_t>(GpuPass::Bloom),      3 + 2 * static_cast<uint32_t>(GpuPass::Bloom),      gpuTimings_.bloomMs);
+    anyValid |= updateTiming(2 + 2 * static_cast<uint32_t>(GpuPass::PostAndHud), 3 + 2 * static_cast<uint32_t>(GpuPass::PostAndHud), gpuTimings_.postHudMs);
+    if (anyValid) gpuTimings_.valid = true;
 }
 
 void VulkanContext::markPassStart(VkCommandBuffer cmd, GpuPass pass) {
@@ -1283,17 +1332,20 @@ void VulkanContext::cleanupSwapchain() {
     swapchain_ = VK_NULL_HANDLE;
 }
 
-void VulkanContext::recreateSwapchain() {
+bool VulkanContext::recreateSwapchain() {
     while (window_ && (window_->width() == 0 || window_->height() == 0)) {
+        if (window_->shouldClose()) return false;
         window_->waitEvent();
     }
+    if (window_ && window_->shouldClose()) return false;
     vkDeviceWaitIdle(device_);
     cleanupSwapchain();
-    if (!createSwapchain()) return;
-    if (!createDepthResources()) return;
-    if (!createHdrResources()) return;
-    createFramebuffers();
+    if (!createSwapchain()) return false;
+    if (!createDepthResources()) return false;
+    if (!createHdrResources()) return false;
+    if (!createFramebuffers()) return false;
     ++swapchainGen_;
+    return true;
 }
 
 bool VulkanContext::beginFrameCommands(uint32_t& outImageIndex, VkCommandBuffer& outCmd) {
@@ -1301,7 +1353,9 @@ bool VulkanContext::beginFrameCommands(uint32_t& outImageIndex, VkCommandBuffer&
         recreateSwapchain();
         return false;
     }
-    vkWaitForFences(device_, 1, &inFlightFences_[currentFrame_], VK_TRUE, UINT64_MAX);
+    if (vkWaitForFences(device_, 1, &inFlightFences_[currentFrame_], VK_TRUE, UINT64_MAX) != VK_SUCCESS) {
+        return false;
+    }
     // RFE 0.6.9: Stall-free GPU timestamp readback from the now-completed previous use of this frame slot!
     readBackTimestamps(currentFrame_);
     VkResult res = vkAcquireNextImageKHR(device_, swapchain_, UINT64_MAX, imageAvailSems_[currentFrame_], VK_NULL_HANDLE, &outImageIndex);
@@ -1312,7 +1366,17 @@ bool VulkanContext::beginFrameCommands(uint32_t& outImageIndex, VkCommandBuffer&
     if (res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR) {
         return false;
     }
-    if (outImageIndex >= framebuffers_.size()) return false;
+    if (outImageIndex >= framebuffers_.size()) {
+        recreateSwapchain();
+        if (imageAvailSems_[currentFrame_]) {
+            vkDestroySemaphore(device_, imageAvailSems_[currentFrame_], nullptr);
+            imageAvailSems_[currentFrame_] = VK_NULL_HANDLE;
+        }
+        VkSemaphoreCreateInfo sci{};
+        sci.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+        vkCreateSemaphore(device_, &sci, nullptr, &imageAvailSems_[currentFrame_]);
+        return false;
+    }
     vkResetFences(device_, 1, &inFlightFences_[currentFrame_]);
 
     outCmd = commandBuffers_[currentFrame_];
@@ -1448,6 +1512,7 @@ void VulkanContext::endFrame(uint32_t imageIndex) {
     }
     vkEndCommandBuffer(cmd);
 
+    VkResult submitRes = VK_SUCCESS;
     if (sync2Enabled_ && pfnQueueSubmit2_) {
         VkSemaphoreSubmitInfo waitInfo{};
         waitInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
@@ -1471,7 +1536,7 @@ void VulkanContext::endFrame(uint32_t imageIndex) {
         si2.pCommandBufferInfos = &cmdInfo;
         si2.signalSemaphoreInfoCount = 1;
         si2.pSignalSemaphoreInfos = &sigInfo;
-        pfnQueueSubmit2_(graphicsQueue_, 1, &si2, inFlightFences_[currentFrame_]);
+        submitRes = pfnQueueSubmit2_(graphicsQueue_, 1, &si2, inFlightFences_[currentFrame_]);
     } else {
         VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
         VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
@@ -1482,13 +1547,32 @@ void VulkanContext::endFrame(uint32_t imageIndex) {
         si.pCommandBuffers = &cmd;
         si.signalSemaphoreCount = 1;
         si.pSignalSemaphores = &renderDoneSems_[imageIndex];
-        vkQueueSubmit(graphicsQueue_, 1, &si, inFlightFences_[currentFrame_]);
+        submitRes = vkQueueSubmit(graphicsQueue_, 1, &si, inFlightFences_[currentFrame_]);
+    }
+
+    if (submitRes != VK_SUCCESS) {
+        RFE_LOG("Vulkan", "Queue submit failed in endFrame (VkResult=%d)", static_cast<int>(submitRes));
+        if (inFlightFences_[currentFrame_]) {
+            vkDestroyFence(device_, inFlightFences_[currentFrame_], nullptr);
+            inFlightFences_[currentFrame_] = VK_NULL_HANDLE;
+        }
+        VkFenceCreateInfo fci{};
+        fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+        fci.flags = VK_FENCE_CREATE_SIGNALED_BIT;
+        vkCreateFence(device_, &fci, nullptr, &inFlightFences_[currentFrame_]);
+        timestampPoolRecorded_[currentFrame_] = false;
+        pendingScreenshotPath_.clear();
+        currentFrame_ = (currentFrame_ + 1) % kMaxFramesInFlight;
+        return;
     }
 
     // RFE 0.9.3: Spec-compliant swapchain PNG capture after render pass completion and before present
     if (!pendingScreenshotPath_.empty()) {
-        vkWaitForFences(device_, 1, &inFlightFences_[currentFrame_], VK_TRUE, UINT64_MAX);
-        lastScreenshotOk_ = captureSwapchainPng(imageIndex, pendingScreenshotPath_, pendingScreenshot4K_);
+        if (vkWaitForFences(device_, 1, &inFlightFences_[currentFrame_], VK_TRUE, UINT64_MAX) == VK_SUCCESS) {
+            lastScreenshotOk_ = captureSwapchainPng(imageIndex, pendingScreenshotPath_, pendingScreenshot4K_);
+        } else {
+            lastScreenshotOk_ = false;
+        }
         lastScreenshotPath_ = pendingScreenshotPath_;
         pendingScreenshotPath_.clear();
     }
@@ -1521,6 +1605,7 @@ uint32_t VulkanContext::findMemoryType(uint32_t typeFilter, VkMemoryPropertyFlag
 }
 
 bool VulkanContext::createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags props, Buffer& outBuf) const {
+    outBuf = {};
     if (size == 0) return false;
     VkBufferCreateInfo bci{};
     bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
@@ -1546,7 +1631,10 @@ bool VulkanContext::createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, Vk
         destroyBuffer(outBuf);
         return false;
     }
-    vkBindBufferMemory(device_, outBuf.handle, outBuf.memory, 0);
+    if (vkBindBufferMemory(device_, outBuf.handle, outBuf.memory, 0) != VK_SUCCESS) {
+        destroyBuffer(outBuf);
+        return false;
+    }
     outBuf.size = size;
     return true;
 }
@@ -1600,13 +1688,17 @@ void VulkanContext::endSingleTimeCommands(VkCommandBuffer cmd) const {
 }
 
 bool VulkanContext::uploadDeviceBuffer(const void* data, VkDeviceSize size, VkBufferUsageFlags usage, Buffer& outBuf) const {
+    if (!data || size == 0) return false;
     Buffer staging;
     if (!createBuffer(size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, staging)) {
         return false;
     }
     void* mapped = nullptr;
-    vkMapMemory(device_, staging.memory, 0, size, 0, &mapped);
+    if (vkMapMemory(device_, staging.memory, 0, size, 0, &mapped) != VK_SUCCESS || !mapped) {
+        destroyBuffer(staging);
+        return false;
+    }
     std::memcpy(mapped, data, static_cast<size_t>(size));
     vkUnmapMemory(device_, staging.memory);
 
@@ -1616,6 +1708,11 @@ bool VulkanContext::uploadDeviceBuffer(const void* data, VkDeviceSize size, VkBu
     }
 
     VkCommandBuffer cmd = beginSingleTimeCommands();
+    if (cmd == VK_NULL_HANDLE) {
+        destroyBuffer(staging);
+        destroyBuffer(outBuf);
+        return false;
+    }
     VkBufferCopy copy{0, 0, size};
     vkCmdCopyBuffer(cmd, staging.handle, outBuf.handle, 1, &copy);
     endSingleTimeCommands(cmd);
@@ -1624,8 +1721,11 @@ bool VulkanContext::uploadDeviceBuffer(const void* data, VkDeviceSize size, VkBu
 }
 
 bool VulkanContext::createTexture2D(uint32_t w, uint32_t h, const void* rgbaData, Texture2D& outTex) const {
+    if (w == 0 || h == 0) return false;
+    outTex = {};
     outTex.width = w;
     outTex.height = h;
+    outTex.format = VK_FORMAT_R8G8B8A8_UNORM;
 
     VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ici.imageType = VK_IMAGE_TYPE_2D;
@@ -1639,16 +1739,24 @@ bool VulkanContext::createTexture2D(uint32_t w, uint32_t h, const void* rgbaData
     ici.samples = VK_SAMPLE_COUNT_1_BIT;
     ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 
-    if (vkCreateImage(device_, &ici, nullptr, &outTex.image) != VK_SUCCESS) return false;
+    if (vkCreateImage(device_, &ici, nullptr, &outTex.image) != VK_SUCCESS) {
+        destroyTexture2D(outTex);
+        return false;
+    }
 
     VkMemoryRequirements req;
     vkGetImageMemoryRequirements(device_, outTex.image, &req);
     VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     ai.allocationSize = req.size;
     ai.memoryTypeIndex = findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (vkAllocateMemory(device_, &ai, nullptr, &outTex.memory) != VK_SUCCESS) return false;
-    vkBindImageMemory(device_, outTex.image, outTex.memory, 0);
-    outTex.format = VK_FORMAT_R8G8B8A8_UNORM;
+    if (ai.memoryTypeIndex == UINT32_MAX || vkAllocateMemory(device_, &ai, nullptr, &outTex.memory) != VK_SUCCESS) {
+        destroyTexture2D(outTex);
+        return false;
+    }
+    if (vkBindImageMemory(device_, outTex.image, outTex.memory, 0) != VK_SUCCESS) {
+        destroyTexture2D(outTex);
+        return false;
+    }
     outTex.vramBytes = req.size;
     trackedVramBytes_.fetch_add(req.size, std::memory_order_relaxed);
 
@@ -1659,7 +1767,10 @@ bool VulkanContext::createTexture2D(uint32_t w, uint32_t h, const void* rgbaData
     vci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     vci.subresourceRange.levelCount = 1;
     vci.subresourceRange.layerCount = 1;
-    if (vkCreateImageView(device_, &vci, nullptr, &outTex.view) != VK_SUCCESS) return false;
+    if (vkCreateImageView(device_, &vci, nullptr, &outTex.view) != VK_SUCCESS) {
+        destroyTexture2D(outTex);
+        return false;
+    }
 
     VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     sci.magFilter = VK_FILTER_LINEAR;
@@ -1667,18 +1778,34 @@ bool VulkanContext::createTexture2D(uint32_t w, uint32_t h, const void* rgbaData
     sci.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     sci.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    if (vkCreateSampler(device_, &sci, nullptr, &outTex.sampler) != VK_SUCCESS) return false;
+    if (vkCreateSampler(device_, &sci, nullptr, &outTex.sampler) != VK_SUCCESS) {
+        destroyTexture2D(outTex);
+        return false;
+    }
 
     if (rgbaData) {
         updateTexture2D(outTex, w, h, rgbaData);
+    } else {
+        VkCommandBuffer cmd = beginSingleTimeCommands();
+        if (cmd == VK_NULL_HANDLE) {
+            destroyTexture2D(outTex);
+            return false;
+        }
+        cmdImageBarrier(cmd, outTex.image,
+                        VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                        VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
+                        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT);
+        endSingleTimeCommands(cmd);
     }
     return true;
 }
 
 bool VulkanContext::createTexture2D_Mipmapped(uint32_t w, uint32_t h, const void* rgbaData, bool repeatWrap, Texture2D& outTex) const {
     if (w == 0 || h == 0 || !rgbaData) return false;
+    outTex = {};
     outTex.width = w;
     outTex.height = h;
+    outTex.format = VK_FORMAT_R8G8B8A8_UNORM;
     uint32_t mipLevels = 1;
     if (gpuInfo_.supportsLinearBlit) {
         uint32_t dim = std::max(w, h);
@@ -1697,16 +1824,24 @@ bool VulkanContext::createTexture2D_Mipmapped(uint32_t w, uint32_t h, const void
     ici.samples = VK_SAMPLE_COUNT_1_BIT;
     ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 
-    if (vkCreateImage(device_, &ici, nullptr, &outTex.image) != VK_SUCCESS) return false;
+    if (vkCreateImage(device_, &ici, nullptr, &outTex.image) != VK_SUCCESS) {
+        destroyTexture2D(outTex);
+        return false;
+    }
 
     VkMemoryRequirements req;
     vkGetImageMemoryRequirements(device_, outTex.image, &req);
     VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     ai.allocationSize = req.size;
     ai.memoryTypeIndex = findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (vkAllocateMemory(device_, &ai, nullptr, &outTex.memory) != VK_SUCCESS) return false;
-    vkBindImageMemory(device_, outTex.image, outTex.memory, 0);
-    outTex.format = VK_FORMAT_R8G8B8A8_UNORM;
+    if (ai.memoryTypeIndex == UINT32_MAX || vkAllocateMemory(device_, &ai, nullptr, &outTex.memory) != VK_SUCCESS) {
+        destroyTexture2D(outTex);
+        return false;
+    }
+    if (vkBindImageMemory(device_, outTex.image, outTex.memory, 0) != VK_SUCCESS) {
+        destroyTexture2D(outTex);
+        return false;
+    }
     outTex.vramBytes = req.size;
     trackedVramBytes_.fetch_add(req.size, std::memory_order_relaxed);
 
@@ -1715,14 +1850,24 @@ bool VulkanContext::createTexture2D_Mipmapped(uint32_t w, uint32_t h, const void
     Buffer staging;
     if (!createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, staging)) {
+        destroyTexture2D(outTex);
         return false;
     }
     void* mapped = nullptr;
-    vkMapMemory(device_, staging.memory, 0, bytes, 0, &mapped);
+    if (vkMapMemory(device_, staging.memory, 0, bytes, 0, &mapped) != VK_SUCCESS || !mapped) {
+        destroyBuffer(staging);
+        destroyTexture2D(outTex);
+        return false;
+    }
     std::memcpy(mapped, rgbaData, static_cast<size_t>(bytes));
     vkUnmapMemory(device_, staging.memory);
 
     VkCommandBuffer cmd = beginSingleTimeCommands();
+    if (cmd == VK_NULL_HANDLE) {
+        destroyBuffer(staging);
+        destroyTexture2D(outTex);
+        return false;
+    }
     cmdImageBarrier(cmd, outTex.image,
                     VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                     VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
@@ -1784,7 +1929,10 @@ bool VulkanContext::createTexture2D_Mipmapped(uint32_t w, uint32_t h, const void
     vci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     vci.subresourceRange.levelCount = mipLevels;
     vci.subresourceRange.layerCount = 1;
-    if (vkCreateImageView(device_, &vci, nullptr, &outTex.view) != VK_SUCCESS) return false;
+    if (vkCreateImageView(device_, &vci, nullptr, &outTex.view) != VK_SUCCESS) {
+        destroyTexture2D(outTex);
+        return false;
+    }
 
     VkPhysicalDeviceProperties props{};
     vkGetPhysicalDeviceProperties(physDevice_, &props);
@@ -1803,7 +1951,10 @@ bool VulkanContext::createTexture2D_Mipmapped(uint32_t w, uint32_t h, const void
     sci.maxLod = static_cast<float>(mipLevels);
     sci.anisotropyEnable = supported.samplerAnisotropy ? VK_TRUE : VK_FALSE;
     sci.maxAnisotropy = supported.samplerAnisotropy ? std::min(16.0f, props.limits.maxSamplerAnisotropy) : 1.0f;
-    if (vkCreateSampler(device_, &sci, nullptr, &outTex.sampler) != VK_SUCCESS) return false;
+    if (vkCreateSampler(device_, &sci, nullptr, &outTex.sampler) != VK_SUCCESS) {
+        destroyTexture2D(outTex);
+        return false;
+    }
 
     return true;
 }
@@ -1830,19 +1981,26 @@ bool VulkanContext::createTexture2D_Compressed(uint32_t w, uint32_t h, VkFormat 
     ici.samples = VK_SAMPLE_COUNT_1_BIT;
     ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 
-    if (vkCreateImage(device_, &ici, nullptr, &outTex.image) != VK_SUCCESS) return false;
+    if (vkCreateImage(device_, &ici, nullptr, &outTex.image) != VK_SUCCESS) {
+        destroyTexture2D(outTex);
+        return false;
+    }
 
     VkMemoryRequirements req{};
     vkGetImageMemoryRequirements(device_, outTex.image, &req);
     VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     ai.allocationSize = req.size;
     ai.memoryTypeIndex = findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (vkAllocateMemory(device_, &ai, nullptr, &outTex.memory) != VK_SUCCESS) {
+    if (ai.memoryTypeIndex == UINT32_MAX || vkAllocateMemory(device_, &ai, nullptr, &outTex.memory) != VK_SUCCESS) {
         destroyTexture2D(outTex);
         return false;
     }
-    vkBindImageMemory(device_, outTex.image, outTex.memory, 0);
+    if (vkBindImageMemory(device_, outTex.image, outTex.memory, 0) != VK_SUCCESS) {
+        destroyTexture2D(outTex);
+        return false;
+    }
     outTex.vramBytes = req.size;
+    trackedVramBytes_.fetch_add(req.size, std::memory_order_relaxed);
 
     // Pack all pre-compressed BC7 mip levels into a single 16-byte aligned staging buffer
     VkDeviceSize totalBytes = 0;
@@ -1880,6 +2038,11 @@ bool VulkanContext::createTexture2D_Compressed(uint32_t w, uint32_t h, VkFormat 
     vkUnmapMemory(device_, staging.memory);
 
     VkCommandBuffer cmd = beginSingleTimeCommands();
+    if (cmd == VK_NULL_HANDLE) {
+        destroyBuffer(staging);
+        destroyTexture2D(outTex);
+        return false;
+    }
     cmdImageBarrier(cmd, outTex.image,
                     VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                     VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
@@ -1933,8 +2096,11 @@ bool VulkanContext::createTexture2D_Compressed(uint32_t w, uint32_t h, VkFormat 
 }
 
 bool VulkanContext::createTexture2D_R16(uint32_t w, uint32_t h, const uint16_t* r16Data, Texture2D& outTex) const {
+    if (w == 0 || h == 0 || !r16Data) return false;
+    outTex = {};
     outTex.width = w;
     outTex.height = h;
+    outTex.format = VK_FORMAT_R16_UNORM;
 
     VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ici.imageType = VK_IMAGE_TYPE_2D;
@@ -1948,16 +2114,24 @@ bool VulkanContext::createTexture2D_R16(uint32_t w, uint32_t h, const uint16_t* 
     ici.samples = VK_SAMPLE_COUNT_1_BIT;
     ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 
-    if (vkCreateImage(device_, &ici, nullptr, &outTex.image) != VK_SUCCESS) return false;
+    if (vkCreateImage(device_, &ici, nullptr, &outTex.image) != VK_SUCCESS) {
+        destroyTexture2D(outTex);
+        return false;
+    }
 
     VkMemoryRequirements req;
     vkGetImageMemoryRequirements(device_, outTex.image, &req);
     VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     ai.allocationSize = req.size;
     ai.memoryTypeIndex = findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (vkAllocateMemory(device_, &ai, nullptr, &outTex.memory) != VK_SUCCESS) return false;
-    vkBindImageMemory(device_, outTex.image, outTex.memory, 0);
-    outTex.format = VK_FORMAT_R8G8B8A8_UNORM;
+    if (ai.memoryTypeIndex == UINT32_MAX || vkAllocateMemory(device_, &ai, nullptr, &outTex.memory) != VK_SUCCESS) {
+        destroyTexture2D(outTex);
+        return false;
+    }
+    if (vkBindImageMemory(device_, outTex.image, outTex.memory, 0) != VK_SUCCESS) {
+        destroyTexture2D(outTex);
+        return false;
+    }
     outTex.vramBytes = req.size;
     trackedVramBytes_.fetch_add(req.size, std::memory_order_relaxed);
 
@@ -1968,7 +2142,10 @@ bool VulkanContext::createTexture2D_R16(uint32_t w, uint32_t h, const uint16_t* 
     vci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     vci.subresourceRange.levelCount = 1;
     vci.subresourceRange.layerCount = 1;
-    if (vkCreateImageView(device_, &vci, nullptr, &outTex.view) != VK_SUCCESS) return false;
+    if (vkCreateImageView(device_, &vci, nullptr, &outTex.view) != VK_SUCCESS) {
+        destroyTexture2D(outTex);
+        return false;
+    }
 
     VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     sci.magFilter = VK_FILTER_LINEAR;
@@ -1976,23 +2153,33 @@ bool VulkanContext::createTexture2D_R16(uint32_t w, uint32_t h, const uint16_t* 
     sci.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     sci.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    if (vkCreateSampler(device_, &sci, nullptr, &outTex.sampler) != VK_SUCCESS) return false;
+    if (vkCreateSampler(device_, &sci, nullptr, &outTex.sampler) != VK_SUCCESS) {
+        destroyTexture2D(outTex);
+        return false;
+    }
 
     VkDeviceSize size = static_cast<VkDeviceSize>(w) * h * sizeof(uint16_t);
     Buffer staging;
     if (!createBuffer(size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, staging)) {
+        destroyTexture2D(outTex);
         return false;
     }
     void* mapped = nullptr;
     if (vkMapMemory(device_, staging.memory, 0, size, 0, &mapped) != VK_SUCCESS || !mapped) {
         destroyBuffer(staging);
+        destroyTexture2D(outTex);
         return false;
     }
     std::memcpy(mapped, r16Data, static_cast<size_t>(size));
     vkUnmapMemory(device_, staging.memory);
 
     VkCommandBuffer cmd = beginSingleTimeCommands();
+    if (cmd == VK_NULL_HANDLE) {
+        destroyBuffer(staging);
+        destroyTexture2D(outTex);
+        return false;
+    }
     cmdImageBarrier(cmd, outTex.image,
                     VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                     VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
@@ -2038,6 +2225,10 @@ void VulkanContext::updateTexture2D(Texture2D& tex, uint32_t w, uint32_t h, cons
     vkUnmapMemory(device_, staging.memory);
 
     VkCommandBuffer cmd = beginSingleTimeCommands();
+    if (cmd == VK_NULL_HANDLE) {
+        destroyBuffer(staging);
+        return;
+    }
     cmdImageBarrier(cmd, tex.image,
                     VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                     VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
@@ -2059,9 +2250,14 @@ void VulkanContext::updateTexture2D(Texture2D& tex, uint32_t w, uint32_t h, cons
 
 void VulkanContext::destroyTexture2D(Texture2D& tex) const {
     if (tex.vramBytes > 0) {
+        uint64_t sub = static_cast<uint64_t>(tex.vramBytes);
         uint64_t cur = trackedVramBytes_.load(std::memory_order_relaxed);
-        uint64_t sub = std::min(cur, static_cast<uint64_t>(tex.vramBytes));
-        trackedVramBytes_.fetch_sub(sub, std::memory_order_relaxed);
+        while (cur > 0) {
+            uint64_t next = (cur > sub) ? (cur - sub) : 0ULL;
+            if (trackedVramBytes_.compare_exchange_weak(cur, next, std::memory_order_relaxed)) {
+                break;
+            }
+        }
     }
     if (tex.sampler) vkDestroySampler(device_, tex.sampler, nullptr);
     if (tex.view) vkDestroyImageView(device_, tex.view, nullptr);
@@ -2106,6 +2302,15 @@ bool VulkanContext::captureSwapchainPng(uint32_t imageIndex, const std::string& 
         return false;
     }
 
+    const bool isBgra = (swapFormat_ == VK_FORMAT_B8G8R8A8_UNORM ||
+                         swapFormat_ == VK_FORMAT_B8G8R8A8_SRGB);
+    const bool isRgba = (swapFormat_ == VK_FORMAT_R8G8B8A8_UNORM ||
+                         swapFormat_ == VK_FORMAT_R8G8B8A8_SRGB);
+    if (!isBgra && !isRgba) {
+        RFE_LOG("RFE", "Screenshot capture unsupported for swapchain format %d", static_cast<int>(swapFormat_));
+        return false;
+    }
+
     const uint32_t w = swapExtent_.width;
     const uint32_t h = swapExtent_.height;
     if (w == 0 || h == 0) return false;
@@ -2120,6 +2325,10 @@ bool VulkanContext::captureSwapchainPng(uint32_t imageIndex, const std::string& 
     }
 
     VkCommandBuffer cmd = beginSingleTimeCommands();
+    if (cmd == VK_NULL_HANDLE) {
+        destroyBuffer(staging);
+        return false;
+    }
     cmdImageBarrier(cmd, swapImages_[imageIndex],
                     VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                     VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
@@ -2144,8 +2353,6 @@ bool VulkanContext::captureSwapchainPng(uint32_t imageIndex, const std::string& 
         return false;
     }
 
-    const bool isBgra = (swapFormat_ == VK_FORMAT_B8G8R8A8_UNORM ||
-                         swapFormat_ == VK_FORMAT_B8G8R8A8_SRGB);
     const uint8_t* src = static_cast<const uint8_t*>(mapped);
     std::vector<uint8_t> rgb(static_cast<size_t>(w) * h * 3);
     const size_t pxCount = static_cast<size_t>(w) * h;

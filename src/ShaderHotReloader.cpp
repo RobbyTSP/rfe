@@ -1,8 +1,10 @@
 #include "rfe/ShaderHotReloader.hpp"
 #include "rfe/Logger.hpp"
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cstring>
+#include <fcntl.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -71,6 +73,12 @@ void ShaderHotReloader::shutdown() {
     includeDirs_.clear();
     includeTimestamps_.clear();
     streamer_ = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        stats_ = {};
+        hasPendingEvent_ = false;
+        pendingEvent_ = {};
+    }
 }
 
 void ShaderHotReloader::addIncludeDir(const std::string& dirPath) {
@@ -170,9 +178,11 @@ void ShaderHotReloader::update(float dt) {
 void ShaderHotReloader::reloadAll() {
     for (size_t i = 0; i < programs_.size(); ++i) {
         if (!programs_[i].compiling) {
-            readTimestampSafe(programs_[i].sourcePath, programs_[i].lastWrite);
-            programs_[i].hasTimestamp = true;
+            programs_[i].hasTimestamp = readTimestampSafe(programs_[i].sourcePath, programs_[i].lastWrite);
+            programs_[i].pendingRecompile = false;
             triggerCompile(i);
+        } else {
+            programs_[i].pendingRecompile = true;
         }
     }
 }
@@ -190,18 +200,20 @@ HotReloadStats ShaderHotReloader::stats() const {
     return stats_;
 }
 
-bool ShaderHotReloader::runSlangc(const std::string& srcPath, const std::string& entryPoint,
-                                  const std::string& outSpvPath, std::string& outDiag) const {
+bool ShaderHotReloader::runSlangc(const std::string& slangcPath,
+                                  const std::vector<std::string>& includeDirs,
+                                  const std::string& srcPath, const std::string& entryPoint,
+                                  const std::string& outSpvPath, std::string& outDiag) {
     int pipefd[2]{-1, -1};
-    if (pipe(pipefd) != 0) {
-        outDiag = "pipe() failed";
+    if (pipe2(pipefd, O_CLOEXEC) != 0) {
+        outDiag = "pipe2() failed";
         return false;
     }
 
     std::vector<std::string> args;
-    args.push_back(slangcPath_);
+    args.push_back(slangcPath);
     args.push_back(srcPath);
-    for (const auto& inc : includeDirs_) {
+    for (const auto& inc : includeDirs) {
         args.push_back("-I");
         args.push_back(inc);
     }
@@ -230,20 +242,30 @@ bool ShaderHotReloader::runSlangc(const std::string& srcPath, const std::string&
         dup2(pipefd[1], STDERR_FILENO);
         close(pipefd[0]);
         close(pipefd[1]);
-        execvp(slangcPath_.c_str(), argv.data());
+        execvp(slangcPath.c_str(), argv.data());
         _exit(127);
     }
 
     close(pipefd[1]);
     char buf[512];
-    ssize_t n = 0;
-    while ((n = read(pipefd[0], buf, sizeof(buf))) > 0) {
-        outDiag.append(buf, static_cast<size_t>(n));
+    for (;;) {
+        ssize_t n = read(pipefd[0], buf, sizeof(buf));
+        if (n > 0) {
+            outDiag.append(buf, static_cast<size_t>(n));
+        } else if (n < 0 && errno == EINTR) {
+            continue;
+        } else {
+            break;
+        }
     }
     close(pipefd[0]);
 
     int status = 0;
-    if (waitpid(pid, &status, 0) < 0) return false;
+    pid_t wret = -1;
+    do {
+        wret = waitpid(pid, &status, 0);
+    } while (wret < 0 && errno == EINTR);
+    if (wret < 0) return false;
     return WIFEXITED(status) && (WEXITSTATUS(status) == 0);
 }
 
@@ -256,21 +278,25 @@ void ShaderHotReloader::triggerCompile(size_t progIndex) {
     std::string src = prog.sourcePath;
     std::string outV = prog.outVertSpv;
     std::string outF = prog.outFragSpv;
+    std::string slangcPath = slangcPath_;
+    std::vector<std::string> includeDirs = includeDirs_;
     auto token = aliveToken_;
+    AssetStreamer* localStreamer = streamer_;
+    bool isAsync = (localStreamer && localStreamer->isRunning());
 
     {
         std::lock_guard<std::mutex> lock(stateMutex_);
         ++stats_.inFlightCompiles;
     }
 
-    auto compileTask = [this, progIndex, name, src, outV, outF, token]() {
+    auto compileTask = [this, progIndex, name, src, outV, outF, slangcPath, includeDirs, token, localStreamer, isAsync]() {
         auto t0 = std::chrono::steady_clock::now();
         std::string tmpV = outV + ".tmp";
         std::string tmpF = outF + ".tmp";
         std::string diagV, diagF;
 
-        bool okV = runSlangc(src, "vertMain", tmpV, diagV);
-        bool okF = okV ? runSlangc(src, "fragMain", tmpF, diagF) : false;
+        bool okV = ShaderHotReloader::runSlangc(slangcPath, includeDirs, src, "vertMain", tmpV, diagV);
+        bool okF = okV ? ShaderHotReloader::runSlangc(slangcPath, includeDirs, src, "fragMain", tmpF, diagF) : false;
 
         float ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
         std::string combinedDiag = !okV ? diagV : (!okF ? diagF : "");
@@ -280,6 +306,9 @@ void ShaderHotReloader::triggerCompile(size_t progIndex) {
             std::filesystem::rename(tmpV, outV, ec1);
             std::filesystem::rename(tmpF, outF, ec2);
             if (ec1 || ec2) {
+                std::error_code ecClean;
+                std::filesystem::remove(tmpV, ecClean);
+                std::filesystem::remove(tmpF, ecClean);
                 okV = false;
                 combinedDiag = "Failed to atomically swap SPIR-V output files";
             }
@@ -291,8 +320,13 @@ void ShaderHotReloader::triggerCompile(size_t progIndex) {
 
         auto finishOnMain = [this, progIndex, name, outV, outF, okV, okF, ms, combinedDiag, token]() {
             if (!token || !token->load(std::memory_order_acquire)) return;
+            bool needsRecompile = false;
             if (progIndex < programs_.size()) {
                 programs_[progIndex].compiling = false;
+                if (programs_[progIndex].pendingRecompile) {
+                    programs_[progIndex].pendingRecompile = false;
+                    needsRecompile = true;
+                }
             }
 
             bool swapped = false;
@@ -300,37 +334,46 @@ void ShaderHotReloader::triggerCompile(size_t progIndex) {
                 swapped = programs_[progIndex].onReload(outV, outF);
             }
 
-            std::lock_guard<std::mutex> lock(stateMutex_);
-            if (stats_.inFlightCompiles > 0) --stats_.inFlightCompiles;
+            {
+                std::lock_guard<std::mutex> lock(stateMutex_);
+                if (stats_.inFlightCompiles > 0) --stats_.inFlightCompiles;
 
-            if (swapped) {
-                ++stats_.reloadCount;
-                stats_.lastReloadMs = ms;
-                stats_.lastReloadedName = name;
-                stats_.lastError.clear();
-                pendingEvent_ = {true, name, ms, "HOT-RELOADED " + name};
-                hasPendingEvent_ = true;
-                RFE_LOG("HotReload", "SUCCESS: Hot-swapped '%s' pipeline in %.1f ms", name.c_str(), ms);
-            } else {
-                ++stats_.errorCount;
-                std::string shortErr = combinedDiag.empty() ? "Vulkan pipeline rebuild failed" : firstErrorLine(combinedDiag);
-                stats_.lastError = name + ": " + shortErr;
-                pendingEvent_ = {false, name, ms, "SLANG ERROR (" + name + "): " + shortErr};
-                hasPendingEvent_ = true;
-                RFE_LOG("HotReload", "ERROR compiling '%s' (kept previous working pipeline):\n%s",
-                        name.c_str(), combinedDiag.c_str());
+                if (swapped) {
+                    ++stats_.reloadCount;
+                    stats_.lastReloadMs = ms;
+                    stats_.lastReloadedName = name;
+                    stats_.lastError.clear();
+                    pendingEvent_ = {true, name, ms, "HOT-RELOADED " + name};
+                    hasPendingEvent_ = true;
+                    RFE_LOG("HotReload", "SUCCESS: Hot-swapped '%s' pipeline in %.1f ms", name.c_str(), ms);
+                } else {
+                    ++stats_.errorCount;
+                    std::string shortErr = combinedDiag.empty() ? "Vulkan pipeline rebuild failed" : firstErrorLine(combinedDiag);
+                    stats_.lastError = name + ": " + shortErr;
+                    pendingEvent_ = {false, name, ms, "SLANG ERROR (" + name + "): " + shortErr};
+                    hasPendingEvent_ = true;
+                    RFE_LOG("HotReload", "ERROR compiling '%s' (kept previous working pipeline):\n%s",
+                            name.c_str(), combinedDiag.c_str());
+                }
+            }
+
+            if (needsRecompile && progIndex < programs_.size()) {
+                programs_[progIndex].hasTimestamp = readTimestampSafe(programs_[progIndex].sourcePath, programs_[progIndex].lastWrite);
+                triggerCompile(progIndex);
             }
         };
 
-        if (streamer_ && streamer_->isRunning()) {
-            streamer_->enqueueMainThread(std::move(finishOnMain));
+        if (isAsync) {
+            if (localStreamer && localStreamer->isRunning()) {
+                localStreamer->enqueueMainThread(std::move(finishOnMain));
+            }
         } else {
             finishOnMain();
         }
     };
 
-    if (streamer_ && streamer_->isRunning()) {
-        streamer_->submit(std::move(compileTask));
+    if (isAsync) {
+        localStreamer->submit(std::move(compileTask));
     } else {
         compileTask();
     }

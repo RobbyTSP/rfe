@@ -197,6 +197,15 @@ public float4 rfeRaymarchClouds(
     float transmittance = 1.0;
     if (weatherMode > 50.0) return float4(0.0, 0.0, 0.0, 0.0);
 
+    bool cirrusFirst = (camPos.y > 11800.0 && rayDir.y < 0.0);
+    if (cirrusFirst) {
+        float4 cirrus = rfeEvalCirrusRGBA(camPos, rayDir, maxDist, sunDir, sunColor, skyZenith, time);
+        if (cirrus.a > 0.001) {
+            accumLight += transmittance * cirrus.rgb * cirrus.a;
+            transmittance *= (1.0 - cirrus.a);
+        }
+    }
+
     const float minAlt = 4500.0;
     const float maxAlt = 13000.0;
 
@@ -211,6 +220,8 @@ public float4 rfeRaymarchClouds(
     } else if (camPos.y < minAlt || camPos.y > maxAlt) {
         tEnd = -1.0;
     }
+
+    float skyScale = clamp(max(skyZenith.b, skyHorizon.b) * 1.5 + length(sunColor) * 0.25, 0.0, 1.0);
 
     if (tEnd > tStart + 50.0) {
         const int kSteps = 18;
@@ -244,8 +255,8 @@ public float4 rfeRaymarchClouds(
                 float sunEnergy = lerp(beer, beer * powder * 2.1, 0.58);
 
                 // Vertical ambient gradient: cool slate-blue underside -> bright sky-lit top
-                float3 ambBottom = skyHorizon * 0.34 + float3(0.10, 0.14, 0.22);
-                float3 ambTop    = skyZenith * 0.85 + float3(0.42, 0.48, 0.58);
+                float3 ambBottom = skyHorizon * 0.34 + float3(0.10, 0.14, 0.22) * skyScale;
+                float3 ambTop    = skyZenith * 0.85 + float3(0.42, 0.48, 0.58) * skyScale;
                 float3 ambient   = lerp(ambBottom, ambTop, smoothstep(0.05, 0.85, hNorm));
                 float3 lightning = float3(0.65, 0.78, 1.45) * max(0.0, stormGlow) * 3.8;
 
@@ -261,10 +272,12 @@ public float4 rfeRaymarchClouds(
         }
     }
 
-    float4 cirrus = rfeEvalCirrusRGBA(camPos, rayDir, maxDist, sunDir, sunColor, skyZenith, time);
-    if (cirrus.a > 0.001) {
-        accumLight += transmittance * cirrus.rgb * cirrus.a;
-        transmittance *= (1.0 - cirrus.a);
+    if (!cirrusFirst) {
+        float4 cirrus = rfeEvalCirrusRGBA(camPos, rayDir, maxDist, sunDir, sunColor, skyZenith, time);
+        if (cirrus.a > 0.001) {
+            accumLight += transmittance * cirrus.rgb * cirrus.a;
+            transmittance *= (1.0 - cirrus.a);
+        }
     }
 
     return float4(accumLight, 1.0 - transmittance);
@@ -287,6 +300,15 @@ public float4 rfeRaymarchCloudsV2(
     float transmittance = 1.0;
     if (weatherMode > 50.0) return float4(0.0, 0.0, 0.0, 0.0);
 
+    bool cirrusFirst = (camPos.y > 11800.0 && rayDir.y < 0.0);
+    if (cirrusFirst) {
+        float4 cirrus = rfeEvalCirrusRGBA(camPos, rayDir, maxDist, sunDir, sunColor, skyZenith, time);
+        if (cirrus.a > 0.001) {
+            accumLight += transmittance * cirrus.rgb * cirrus.a;
+            transmittance *= (1.0 - cirrus.a);
+        }
+    }
+
     const float minAlt = 4500.0;
     const float maxAlt = 13000.0;
 
@@ -301,6 +323,8 @@ public float4 rfeRaymarchCloudsV2(
     } else if (camPos.y < minAlt || camPos.y > maxAlt) {
         tEnd = -1.0;
     }
+
+    float skyScale = clamp(max(skyZenith.b, skyHorizon.b) * 1.5 + length(sunColor) * 0.25, 0.0, 1.0);
 
     if (tEnd > tStart + 40.0) {
         const int kSteps = 32;
@@ -335,8 +359,8 @@ public float4 rfeRaymarchCloudsV2(
                 float powder = 1.0 - exp(-dens * ds * 0.014);
                 float sunEnergy = lerp(beer, beer * powder * 2.25, 0.62) + multiScatter;
 
-                float3 ambBottom = skyHorizon * 0.32 + float3(0.09, 0.13, 0.21);
-                float3 ambTop    = skyZenith * 0.88 + float3(0.46, 0.52, 0.62);
+                float3 ambBottom = skyHorizon * 0.32 + float3(0.09, 0.13, 0.21) * skyScale;
+                float3 ambTop    = skyZenith * 0.88 + float3(0.46, 0.52, 0.62) * skyScale;
                 float3 ambient   = lerp(ambBottom, ambTop, smoothstep(0.05, 0.85, hNorm));
                 float3 lightning = float3(0.65, 0.80, 1.55) * max(0.0, stormGlow) * 4.2;
 
@@ -352,10 +376,12 @@ public float4 rfeRaymarchCloudsV2(
         }
     }
 
-    float4 cirrus = rfeEvalCirrusRGBA(camPos, rayDir, maxDist, sunDir, sunColor, skyZenith, time);
-    if (cirrus.a > 0.001) {
-        accumLight += transmittance * cirrus.rgb * cirrus.a;
-        transmittance *= (1.0 - cirrus.a);
+    if (!cirrusFirst) {
+        float4 cirrus = rfeEvalCirrusRGBA(camPos, rayDir, maxDist, sunDir, sunColor, skyZenith, time);
+        if (cirrus.a > 0.001) {
+            accumLight += transmittance * cirrus.rgb * cirrus.a;
+            transmittance *= (1.0 - cirrus.a);
+        }
     }
 
     return float4(accumLight, clamp(1.0 - transmittance, 0.0, 1.0));
@@ -371,14 +397,16 @@ public float rfeSampleCloudShadow(float3 worldPos, float3 sunDir, float time, fl
     // 1. Primary Cumulus deck (~6,650m)
     if (worldPos.y < 6650.0) {
         float t1 = min((6650.0 - worldPos.y) * invSy, 18000.0);
-        float3 p1 = worldPos + sunDir * t1;
+        float3 p1 = float3(worldPos.x + sunDir.x * t1, 6650.0, worldPos.z + sunDir.z * t1);
         optDepth += rfeSampleCloudDensity(p1, time, weatherMode, true, g, h) * 0.95;
     }
     // 2. Lower Stratus valley cloud deck (~5,250m)
     if (worldPos.y < 5250.0) {
         float t2 = min((5250.0 - worldPos.y) * invSy, 12000.0);
-        float3 p2 = worldPos + sunDir * t2;
+        float3 p2 = float3(worldPos.x + sunDir.x * t2, 5250.0, worldPos.z + sunDir.z * t2);
         optDepth += rfeSampleCloudDensity(p2, time, weatherMode, true, g, h) * 0.75;
     }
-    return clamp(exp(-optDepth * 1.55), 0.24, 1.0);
+    float shadow = clamp(exp(-optDepth * 1.55), 0.24, 1.0);
+    float sunFade = smoothstep(0.03, 0.12, sunDir.y);
+    return lerp(1.0, shadow, sunFade);
 }

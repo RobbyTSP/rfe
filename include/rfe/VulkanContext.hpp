@@ -274,7 +274,7 @@ private:
     bool createDescriptorPool();
     void readBackTimestamps(uint32_t frameIdx);
     void cleanupSwapchain();
-    void recreateSwapchain();
+    bool recreateSwapchain();
 };
 
 } // namespace rfe

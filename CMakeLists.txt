@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(RocollyFoxyEngine VERSION 0.9.8 LANGUAGES CXX)
+project(RocollyFoxyEngine VERSION 0.9.9 LANGUAGES CXX)
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
@@ -10,12 +10,12 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 find_package(PkgConfig REQUIRED)
-pkg_check_modules(X11 REQUIRED x11)
-pkg_check_modules(XI REQUIRED xi)
-pkg_check_modules(OPENAL REQUIRED openal)
-pkg_check_modules(VULKAN REQUIRED vulkan)
-pkg_check_modules(GLM REQUIRED glm)
-pkg_check_modules(STB REQUIRED stb)
+pkg_check_modules(X11 REQUIRED IMPORTED_TARGET x11)
+pkg_check_modules(XI REQUIRED IMPORTED_TARGET xi)
+pkg_check_modules(OPENAL REQUIRED IMPORTED_TARGET openal)
+pkg_check_modules(VULKAN REQUIRED IMPORTED_TARGET vulkan)
+pkg_check_modules(GLM REQUIRED IMPORTED_TARGET glm)
+pkg_check_modules(STB REQUIRED IMPORTED_TARGET stb)
 
 find_program(SLANGC_EXECUTABLE slangc REQUIRED)
 
@@ -25,21 +25,21 @@ set(RFE_INSTALL_CMAKEDIR "${CMAKE_INSTALL_LIBDIR}/cmake/RFE")
 
 # Reusable CMake helper for any game using RFE to compile .slang -> SPIR-V
 function(rfe_compile_slang_shaders TARGET_NAME OUT_DIR)
-    file(MAKE_DIRECTORY ${OUT_DIR})
     set(SPV_LIST "")
     foreach(SLANG_FILE ${ARGN})
-        get_filename_component(SHADER_NAME ${SLANG_FILE} NAME_WE)
-        set(OUT_VERT ${OUT_DIR}/${SHADER_NAME}_vert.spv)
-        set(OUT_FRAG ${OUT_DIR}/${SHADER_NAME}_frag.spv)
+        get_filename_component(SHADER_NAME "${SLANG_FILE}" NAME_WE)
+        set(OUT_VERT "${OUT_DIR}/${SHADER_NAME}_vert.spv")
+        set(OUT_FRAG "${OUT_DIR}/${SHADER_NAME}_frag.spv")
         add_custom_command(
-            OUTPUT ${OUT_VERT} ${OUT_FRAG}
-            COMMAND ${SLANGC_EXECUTABLE} ${SLANG_FILE} -I ${RFE_SHADER_INCLUDE_DIR} -target spirv -entry vertMain -o ${OUT_VERT}
-            COMMAND ${SLANGC_EXECUTABLE} ${SLANG_FILE} -target spirv -I ${RFE_SHADER_INCLUDE_DIR} -entry fragMain -o ${OUT_FRAG}
-            DEPENDS ${SLANG_FILE} ${RFE_SHADER_INCLUDE_DIR}/rfe_raymarch.slang ${RFE_SHADER_INCLUDE_DIR}/rfe_clouds.slang ${RFE_SHADER_INCLUDE_DIR}/rfe_universe.slang ${RFE_SHADER_INCLUDE_DIR}/rfe_weather.slang ${RFE_SHADER_INCLUDE_DIR}/rfe_snow.slang ${RFE_SHADER_INCLUDE_DIR}/rfe_atmosphere.slang ${RFE_SHADER_INCLUDE_DIR}/rfe_ibl.slang ${RFE_SHADER_INCLUDE_DIR}/rfe_aa.slang
+            OUTPUT "${OUT_VERT}" "${OUT_FRAG}"
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "${OUT_DIR}"
+            COMMAND "${SLANGC_EXECUTABLE}" "${SLANG_FILE}" -I "${RFE_SHADER_INCLUDE_DIR}" -target spirv -entry vertMain -o "${OUT_VERT}"
+            COMMAND "${SLANGC_EXECUTABLE}" "${SLANG_FILE}" -target spirv -I "${RFE_SHADER_INCLUDE_DIR}" -entry fragMain -o "${OUT_FRAG}"
+            DEPENDS "${SLANG_FILE}" "${RFE_SHADER_INCLUDE_DIR}/rfe_raymarch.slang" "${RFE_SHADER_INCLUDE_DIR}/rfe_clouds.slang" "${RFE_SHADER_INCLUDE_DIR}/rfe_universe.slang" "${RFE_SHADER_INCLUDE_DIR}/rfe_weather.slang" "${RFE_SHADER_INCLUDE_DIR}/rfe_snow.slang" "${RFE_SHADER_INCLUDE_DIR}/rfe_atmosphere.slang" "${RFE_SHADER_INCLUDE_DIR}/rfe_ibl.slang" "${RFE_SHADER_INCLUDE_DIR}/rfe_aa.slang"
             COMMENT "[RFE Slang] ${SHADER_NAME}.slang -> SPIR-V"
             VERBATIM
         )
-        list(APPEND SPV_LIST ${OUT_VERT} ${OUT_FRAG})
+        list(APPEND SPV_LIST "${OUT_VERT}" "${OUT_FRAG}")
     endforeach()
     add_custom_target(${TARGET_NAME} ALL DEPENDS ${SPV_LIST})
 endfunction()
@@ -77,12 +77,6 @@ target_compile_features(rfe_engine PUBLIC cxx_std_20)
 target_include_directories(rfe_engine PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
-    ${X11_INCLUDE_DIRS}
-    ${XI_INCLUDE_DIRS}
-    ${OPENAL_INCLUDE_DIRS}
-    ${VULKAN_INCLUDE_DIRS}
-    ${GLM_INCLUDE_DIRS}
-    ${STB_INCLUDE_DIRS}
 )
 
 target_compile_definitions(rfe_engine PUBLIC
@@ -90,22 +84,24 @@ target_compile_definitions(rfe_engine PUBLIC
     GLM_FORCE_DEPTH_ZERO_TO_ONE
     RFE_VERSION_MAJOR=0
     RFE_VERSION_MINOR=9
-    RFE_VERSION_PATCH=8
+    RFE_VERSION_PATCH=9
     RFE_SLANGC_PATH="${SLANGC_EXECUTABLE}"
     $<BUILD_INTERFACE:RFE_ENGINE_SHADER_DIR="${RFE_SHADER_INCLUDE_DIR}">
     $<INSTALL_INTERFACE:RFE_ENGINE_SHADER_DIR="${CMAKE_INSTALL_FULL_DATADIR}/rfe/shaders">
 )
 
 target_link_libraries(rfe_engine PUBLIC
-    ${X11_LIBRARIES}
-    ${XI_LIBRARIES}
-    ${OPENAL_LIBRARIES}
-    ${VULKAN_LIBRARIES}
+    PkgConfig::X11
+    PkgConfig::XI
+    PkgConfig::OPENAL
+    PkgConfig::VULKAN
+    PkgConfig::GLM
+    PkgConfig::STB
     pthread
     dl
 )
 
-target_compile_options(rfe_engine PRIVATE -O3 -Wall -Wextra -Wno-unused-parameter)
+target_compile_options(rfe_engine PRIVATE $<$<NOT:$<CONFIG:Debug>>:-O3> -Wall -Wextra -Wno-unused-parameter)
 
 # ============================================================================
 # RFE Beta 0.8.9: CMake find_package(RFE) Install & Export Packaging
@@ -168,10 +164,9 @@ if(RFE_BUILD_TESTS)
     add_dependencies(rfe_gpu_test_suite rfe_probe_shaders)
     target_include_directories(rfe_gpu_test_suite PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include
-        ${VULKAN_INCLUDE_DIRS}
     )
-    target_link_libraries(rfe_gpu_test_suite PRIVATE ${VULKAN_LIBRARIES})
-    target_compile_options(rfe_gpu_test_suite PRIVATE -O3 -Wall -Wextra -Wno-unused-parameter)
+    target_link_libraries(rfe_gpu_test_suite PRIVATE PkgConfig::VULKAN)
+    target_compile_options(rfe_gpu_test_suite PRIVATE $<$<NOT:$<CONFIG:Debug>>:-O3> -Wall -Wextra -Wno-unused-parameter)
 
     add_test(NAME rfe_gpu_shader_regression
         COMMAND $<TARGET_FILE:rfe_gpu_test_suite>

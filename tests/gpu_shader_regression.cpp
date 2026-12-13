@@ -120,6 +120,13 @@ struct BufObj {
 
 bool createImage(VkDevice dev, VkPhysicalDevice pd, uint32_t w, uint32_t h,
                  VkFormat fmt, VkImageUsageFlags usage, ImageObj& out) {
+    out = {};
+    auto cleanup = [&]() {
+        if (out.view != VK_NULL_HANDLE) { vkDestroyImageView(dev, out.view, nullptr); out.view = VK_NULL_HANDLE; }
+        if (out.image != VK_NULL_HANDLE) { vkDestroyImage(dev, out.image, nullptr); out.image = VK_NULL_HANDLE; }
+        if (out.mem != VK_NULL_HANDLE) { vkFreeMemory(dev, out.mem, nullptr); out.mem = VK_NULL_HANDLE; }
+    };
+
     VkImageCreateInfo ici{};
     ici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
     ici.imageType = VK_IMAGE_TYPE_2D;
@@ -132,7 +139,10 @@ bool createImage(VkDevice dev, VkPhysicalDevice pd, uint32_t w, uint32_t h,
     ici.usage = usage;
     ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    if (vkCreateImage(dev, &ici, nullptr, &out.image) != VK_SUCCESS) return false;
+    if (vkCreateImage(dev, &ici, nullptr, &out.image) != VK_SUCCESS) {
+        cleanup();
+        return false;
+    }
 
     VkMemoryRequirements req{};
     vkGetImageMemoryRequirements(dev, out.image, &req);
@@ -140,9 +150,12 @@ bool createImage(VkDevice dev, VkPhysicalDevice pd, uint32_t w, uint32_t h,
     ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
     ai.allocationSize = req.size;
     ai.memoryTypeIndex = findMemType(pd, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (ai.memoryTypeIndex == UINT32_MAX) return false;
-    if (vkAllocateMemory(dev, &ai, nullptr, &out.mem) != VK_SUCCESS) return false;
-    vkBindImageMemory(dev, out.image, out.mem, 0);
+    if (ai.memoryTypeIndex == UINT32_MAX ||
+        vkAllocateMemory(dev, &ai, nullptr, &out.mem) != VK_SUCCESS ||
+        vkBindImageMemory(dev, out.image, out.mem, 0) != VK_SUCCESS) {
+        cleanup();
+        return false;
+    }
 
     VkImageViewCreateInfo vci{};
     vci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
@@ -150,17 +163,30 @@ bool createImage(VkDevice dev, VkPhysicalDevice pd, uint32_t w, uint32_t h,
     vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
     vci.format = fmt;
     vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    return vkCreateImageView(dev, &vci, nullptr, &out.view) == VK_SUCCESS;
+    if (vkCreateImageView(dev, &vci, nullptr, &out.view) != VK_SUCCESS) {
+        cleanup();
+        return false;
+    }
+    return true;
 }
 
 bool createBuf(VkDevice dev, VkPhysicalDevice pd, VkDeviceSize sz,
                VkBufferUsageFlags usage, VkMemoryPropertyFlags props, BufObj& out) {
+    out = {};
+    auto cleanup = [&]() {
+        if (out.buf != VK_NULL_HANDLE) { vkDestroyBuffer(dev, out.buf, nullptr); out.buf = VK_NULL_HANDLE; }
+        if (out.mem != VK_NULL_HANDLE) { vkFreeMemory(dev, out.mem, nullptr); out.mem = VK_NULL_HANDLE; }
+    };
+
     VkBufferCreateInfo bci{};
     bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
     bci.size = sz;
     bci.usage = usage;
     bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    if (vkCreateBuffer(dev, &bci, nullptr, &out.buf) != VK_SUCCESS) return false;
+    if (vkCreateBuffer(dev, &bci, nullptr, &out.buf) != VK_SUCCESS) {
+        cleanup();
+        return false;
+    }
 
     VkMemoryRequirements req{};
     vkGetBufferMemoryRequirements(dev, out.buf, &req);
@@ -168,9 +194,12 @@ bool createBuf(VkDevice dev, VkPhysicalDevice pd, VkDeviceSize sz,
     ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
     ai.allocationSize = req.size;
     ai.memoryTypeIndex = findMemType(pd, req.memoryTypeBits, props);
-    if (ai.memoryTypeIndex == UINT32_MAX) return false;
-    if (vkAllocateMemory(dev, &ai, nullptr, &out.mem) != VK_SUCCESS) return false;
-    vkBindBufferMemory(dev, out.buf, out.mem, 0);
+    if (ai.memoryTypeIndex == UINT32_MAX ||
+        vkAllocateMemory(dev, &ai, nullptr, &out.mem) != VK_SUCCESS ||
+        vkBindBufferMemory(dev, out.buf, out.mem, 0) != VK_SUCCESS) {
+        cleanup();
+        return false;
+    }
     return true;
 }
 
@@ -268,6 +297,7 @@ int main(int argc, char** argv) {
     if (validationActive) {
         auto pfnCreate = reinterpret_cast<PFN_vkCreateDebugUtilsMessengerEXT>(
             vkGetInstanceProcAddr(instance, "vkCreateDebugUtilsMessengerEXT"));
+        dbgCI.pNext = nullptr;
         if (pfnCreate) pfnCreate(instance, &dbgCI, nullptr, &messenger);
     }
 
@@ -283,6 +313,7 @@ int main(int argc, char** argv) {
 
     VkPhysicalDevice physDev = VK_NULL_HANDLE;
     uint32_t gfxFam = UINT32_MAX;
+    uint32_t gfxTimestampValidBits = 0;
     int bestScore = -1;
     for (auto pd : pds) {
         uint32_t qCnt = 0;
@@ -298,6 +329,7 @@ int main(int argc, char** argv) {
                     bestScore = score;
                     physDev = pd;
                     gfxFam = qi;
+                    gfxTimestampValidBits = qps[qi].timestampValidBits;
                 }
                 break;
             }
@@ -319,17 +351,40 @@ int main(int argc, char** argv) {
     if (gpuProps.apiVersion >= VK_API_VERSION_1_2) {
         vkGetPhysicalDeviceProperties2(physDev, &props2);
     }
+    uint32_t devExtCnt = 0;
+    vkEnumerateDeviceExtensionProperties(physDev, nullptr, &devExtCnt, nullptr);
+    std::vector<VkExtensionProperties> devExts(devExtCnt);
+    if (devExtCnt > 0) {
+        vkEnumerateDeviceExtensionProperties(physDev, nullptr, &devExtCnt, devExts.data());
+    }
+    bool hasMemoryBudget = false;
+    for (const auto& ext : devExts) {
+        if (std::strcmp(ext.extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME) == 0) {
+            hasMemoryBudget = true;
+            break;
+        }
+    }
+
     VkPhysicalDeviceMemoryBudgetPropertiesEXT budgetProps{};
     budgetProps.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT;
     VkPhysicalDeviceMemoryProperties2 memProps2{};
     memProps2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
-    memProps2.pNext = &budgetProps;
-    vkGetPhysicalDeviceMemoryProperties2(physDev, &memProps2);
+    const bool useMemoryBudget = hasMemoryBudget && (gpuProps.apiVersion >= VK_API_VERSION_1_1);
+    memProps2.pNext = useMemoryBudget ? &budgetProps : nullptr;
+    if (gpuProps.apiVersion >= VK_API_VERSION_1_1) {
+        vkGetPhysicalDeviceMemoryProperties2(physDev, &memProps2);
+    } else {
+        vkGetPhysicalDeviceMemoryProperties(physDev, &memProps2.memoryProperties);
+    }
     uint64_t vramBudgetMb = 0, vramUsageMb = 0;
     for (uint32_t hi = 0; hi < memProps2.memoryProperties.memoryHeapCount; ++hi) {
         if (memProps2.memoryProperties.memoryHeaps[hi].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
-            vramBudgetMb += budgetProps.heapBudget[hi] / (1024ULL * 1024ULL);
-            vramUsageMb  += budgetProps.heapUsage[hi]  / (1024ULL * 1024ULL);
+            if (useMemoryBudget) {
+                vramBudgetMb += budgetProps.heapBudget[hi] / (1024ULL * 1024ULL);
+                vramUsageMb  += budgetProps.heapUsage[hi]  / (1024ULL * 1024ULL);
+            } else {
+                vramBudgetMb += memProps2.memoryProperties.memoryHeaps[hi].size / (1024ULL * 1024ULL);
+            }
         }
     }
     std::cout << "[GPU] " << gpuProps.deviceName
@@ -337,6 +392,28 @@ int main(int argc, char** argv) {
               << " | API " << VK_API_VERSION_MAJOR(gpuProps.apiVersion) << "." << VK_API_VERSION_MINOR(gpuProps.apiVersion)
               << " | VRAM " << vramUsageMb << "/" << vramBudgetMb << " MB"
               << " | Validation=" << (validationActive ? "ON (SyncVal)" : "OFF") << "\n";
+
+    // Query and verify Vulkan 1.1 shaderDrawParameters + Vulkan 1.3 Synchronization2 support before enabling
+    if (gpuProps.apiVersion < VK_API_VERSION_1_3) {
+        std::cerr << "[FAIL] GPU Vulkan API version < 1.3 (required for Synchronization2)\n";
+        return 1;
+    }
+    VkPhysicalDeviceVulkan11Features vk11Query{};
+    vk11Query.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES;
+    VkPhysicalDeviceSynchronization2Features sync2Query{};
+    sync2Query.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES;
+    sync2Query.pNext = &vk11Query;
+    VkPhysicalDeviceFeatures2 feats2{};
+    feats2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+    feats2.pNext = &sync2Query;
+    vkGetPhysicalDeviceFeatures2(physDev, &feats2);
+    if (!sync2Query.synchronization2 || !vk11Query.shaderDrawParameters) {
+        std::cerr << "[FAIL] Required Vulkan features unsupported (synchronization2="
+                  << (sync2Query.synchronization2 ? "yes" : "no")
+                  << ", shaderDrawParameters="
+                  << (vk11Query.shaderDrawParameters ? "yes" : "no") << ")\n";
+        return 1;
+    }
 
     // Enable Vulkan 1.1 shaderDrawParameters + Vulkan 1.3 Synchronization2
     VkPhysicalDeviceVulkan11Features vk11F{};
@@ -372,6 +449,10 @@ int main(int argc, char** argv) {
     auto pfnBarrier2 = reinterpret_cast<PFN_vkCmdPipelineBarrier2>(vkGetDeviceProcAddr(dev, "vkCmdPipelineBarrier2"));
     auto pfnSubmit2  = reinterpret_cast<PFN_vkQueueSubmit2>(vkGetDeviceProcAddr(dev, "vkQueueSubmit2"));
     auto pfnWriteTs2 = reinterpret_cast<PFN_vkCmdWriteTimestamp2>(vkGetDeviceProcAddr(dev, "vkCmdWriteTimestamp2"));
+    if (!pfnBarrier2 || !pfnSubmit2 || !pfnWriteTs2) {
+        std::cerr << "[FAIL] Missing Vulkan 1.3 Synchronization2 device entry points!\n";
+        return 1;
+    }
 
     VkCommandPoolCreateInfo cpci{};
     cpci.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
@@ -425,10 +506,13 @@ int main(int argc, char** argv) {
     // 3. Create synthetic R16 DEM texture (256x256 alpine ridge) + RGBA8 high-contrast HDR edge test texture
     constexpr uint32_t kTexDim = 256;
     ImageObj demImg{}, hdrInImg{};
-    createImage(dev, physDev, kTexDim, kTexDim, VK_FORMAT_R16_UNORM,
-                VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, demImg);
-    createImage(dev, physDev, kTexDim, kTexDim, VK_FORMAT_R8G8B8A8_UNORM,
-                VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, hdrInImg);
+    if (!createImage(dev, physDev, kTexDim, kTexDim, VK_FORMAT_R16_UNORM,
+                     VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, demImg) ||
+        !createImage(dev, physDev, kTexDim, kTexDim, VK_FORMAT_R8G8B8A8_UNORM,
+                     VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, hdrInImg)) {
+        std::cerr << "[FAIL] Failed to create synthetic test images!\n";
+        return 1;
+    }
 
     {
         std::vector<uint16_t> demData(kTexDim * kTexDim);
@@ -451,15 +535,25 @@ int main(int argc, char** argv) {
             }
         }
         BufObj stgDem{}, stgEdge{};
-        createBuf(dev, physDev, demData.size() * 2, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                  VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, stgDem);
-        createBuf(dev, physDev, edgeData.size(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                  VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, stgEdge);
+        if (!createBuf(dev, physDev, demData.size() * 2, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, stgDem) ||
+            !createBuf(dev, physDev, edgeData.size(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, stgEdge)) {
+            std::cerr << "[FAIL] Failed to create staging buffers!\n";
+            return 1;
+        }
         void* p = nullptr;
-        vkMapMemory(dev, stgDem.mem, 0, demData.size() * 2, 0, &p);
+        if (vkMapMemory(dev, stgDem.mem, 0, demData.size() * 2, 0, &p) != VK_SUCCESS || !p) {
+            std::cerr << "[FAIL] vkMapMemory failed for stgDem!\n";
+            return 1;
+        }
         std::memcpy(p, demData.data(), demData.size() * 2);
         vkUnmapMemory(dev, stgDem.mem);
-        vkMapMemory(dev, stgEdge.mem, 0, edgeData.size(), 0, &p);
+        p = nullptr;
+        if (vkMapMemory(dev, stgEdge.mem, 0, edgeData.size(), 0, &p) != VK_SUCCESS || !p) {
+            std::cerr << "[FAIL] vkMapMemory failed for stgEdge!\n";
+            return 1;
+        }
         std::memcpy(p, edgeData.data(), edgeData.size());
         vkUnmapMemory(dev, stgEdge.mem);
 
@@ -539,10 +633,13 @@ int main(int argc, char** argv) {
     vkCreateRenderPass(dev, &rpci, nullptr, &renderPass);
 
     ImageObj auditImg{}, benchImg{};
-    createImage(dev, physDev, kAuditW, kAuditH, VK_FORMAT_R16G16B16A16_SFLOAT,
-                VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, auditImg);
-    createImage(dev, physDev, kBenchW, kBenchH, VK_FORMAT_R16G16B16A16_SFLOAT,
-                VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, benchImg);
+    if (!createImage(dev, physDev, kAuditW, kAuditH, VK_FORMAT_R16G16B16A16_SFLOAT,
+                     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, auditImg) ||
+        !createImage(dev, physDev, kBenchW, kBenchH, VK_FORMAT_R16G16B16A16_SFLOAT,
+                     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, benchImg)) {
+        std::cerr << "[FAIL] Failed to create offscreen RGBA16F render targets!\n";
+        return 1;
+    }
 
     VkFramebuffer auditFb = VK_NULL_HANDLE, benchFb = VK_NULL_HANDLE;
     {
@@ -675,8 +772,11 @@ int main(int argc, char** argv) {
 
     const VkDeviceSize readbackBytes = static_cast<VkDeviceSize>(kAuditW) * kAuditH * 4 * sizeof(uint16_t);
     BufObj readbackBuf{};
-    createBuf(dev, physDev, readbackBytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-              VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, readbackBuf);
+    if (!createBuf(dev, physDev, readbackBytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                   VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, readbackBuf)) {
+        std::cerr << "[FAIL] Failed to create readback buffer!\n";
+        return 1;
+    }
 
     uint64_t totalNans = 0, totalInfs = 0, totalNegs = 0, totalFmaSpikes = 0;
     uint64_t totalPixelsAudited = 0;
@@ -721,7 +821,10 @@ int main(int argc, char** argv) {
         vkResetCommandBuffer(cmd, 0);
 
         void* mapped = nullptr;
-        vkMapMemory(dev, readbackBuf.mem, 0, readbackBytes, 0, &mapped);
+        if (vkMapMemory(dev, readbackBuf.mem, 0, readbackBytes, 0, &mapped) != VK_SUCCESS || !mapped) {
+            std::cerr << "[FAIL] vkMapMemory failed for readbackBuf!\n";
+            return 1;
+        }
         const uint16_t* halfs = static_cast<const uint16_t*>(mapped);
 
         uint64_t nans = 0, infs = 0, negs = 0, spikes = 0;
@@ -767,28 +870,37 @@ int main(int argc, char** argv) {
     // 7. TEST SUITE 2: Audit all compiled SPIR-V binaries in --shader-dir (if provided)
     uint32_t auditedSpvCount = 0;
     bool spvAuditOk = true;
-    if (!shaderAuditDir.empty() && std::filesystem::exists(shaderAuditDir)) {
+    if (!shaderAuditDir.empty()) {
         std::cout << "\n[TEST 2] SPIR-V Module Validation Audit (" << shaderAuditDir << "):\n";
-        for (const auto& entry : std::filesystem::directory_iterator(shaderAuditDir)) {
-            if (!entry.is_regular_file() || entry.path().extension() != ".spv") continue;
-            auto code = readSpvFile(entry.path().string());
-            if (code.empty() || code[0] != 0x07230203u) {
-                std::cerr << "  [FAIL] Invalid SPIR-V magic: " << entry.path().filename().string() << "\n";
-                spvAuditOk = false;
-                continue;
+        if (!std::filesystem::exists(shaderAuditDir) || !std::filesystem::is_directory(shaderAuditDir)) {
+            std::cerr << "  [FAIL] Shader audit directory does not exist: " << shaderAuditDir << "\n";
+            spvAuditOk = false;
+        } else {
+            for (const auto& entry : std::filesystem::directory_iterator(shaderAuditDir)) {
+                if (!entry.is_regular_file() || entry.path().extension() != ".spv") continue;
+                auto code = readSpvFile(entry.path().string());
+                if (code.empty() || code[0] != 0x07230203u) {
+                    std::cerr << "  [FAIL] Invalid SPIR-V magic: " << entry.path().filename().string() << "\n";
+                    spvAuditOk = false;
+                    continue;
+                }
+                VkShaderModuleCreateInfo smci{};
+                smci.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+                smci.codeSize = code.size() * 4;
+                smci.pCode = code.data();
+                VkShaderModule sm = VK_NULL_HANDLE;
+                if (vkCreateShaderModule(dev, &smci, nullptr, &sm) != VK_SUCCESS) {
+                    std::cerr << "  [FAIL] vkCreateShaderModule rejected: " << entry.path().filename().string() << "\n";
+                    spvAuditOk = false;
+                    continue;
+                }
+                vkDestroyShaderModule(dev, sm, nullptr);
+                ++auditedSpvCount;
             }
-            VkShaderModuleCreateInfo smci{};
-            smci.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-            smci.codeSize = code.size() * 4;
-            smci.pCode = code.data();
-            VkShaderModule sm = VK_NULL_HANDLE;
-            if (vkCreateShaderModule(dev, &smci, nullptr, &sm) != VK_SUCCESS) {
-                std::cerr << "  [FAIL] vkCreateShaderModule rejected: " << entry.path().filename().string() << "\n";
+            if (auditedSpvCount == 0) {
+                std::cerr << "  [FAIL] No .spv files found in shader audit directory: " << shaderAuditDir << "\n";
                 spvAuditOk = false;
-                continue;
             }
-            vkDestroyShaderModule(dev, sm, nullptr);
-            ++auditedSpvCount;
         }
         std::cout << "  [" << (spvAuditOk ? "PASS" : "FAIL") << "] Validated " << auditedSpvCount
                   << " SPIR-V shader modules via vkCreateShaderModule() under VK_LAYER_KHRONOS_validation\n";
@@ -797,12 +909,17 @@ int main(int argc, char** argv) {
     // 8. TEST SUITE 3: 120-Frame Headless GPU Throughput & Frame-Pacing Benchmark (1280x720 RGBA16F + HW Timestamps)
     std::cout << "\n[TEST 3] Automated Headless GPU Benchmark (" << benchFrames << " frames @ "
               << kBenchW << "x" << kBenchH << " RGBA16F, all 8 modules):\n";
-    VkQueryPoolCreateInfo qpci{};
-    qpci.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
-    qpci.queryType = VK_QUERY_TYPE_TIMESTAMP;
-    qpci.queryCount = 2;
+    const bool timestampsSupported = (gfxTimestampValidBits > 0 && tsPeriodNs > 0.0f);
     VkQueryPool tsPool = VK_NULL_HANDLE;
-    vkCreateQueryPool(dev, &qpci, nullptr, &tsPool);
+    if (timestampsSupported) {
+        VkQueryPoolCreateInfo qpci{};
+        qpci.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+        qpci.queryType = VK_QUERY_TYPE_TIMESTAMP;
+        qpci.queryCount = 2;
+        if (vkCreateQueryPool(dev, &qpci, nullptr, &tsPool) != VK_SUCCESS) {
+            tsPool = VK_NULL_HANDLE;
+        }
+    }
 
     rfe::BenchmarkRecorder bench;
     bench.reset(benchFrames);
@@ -814,8 +931,10 @@ int main(int argc, char** argv) {
         VkCommandBufferBeginInfo bi{};
         bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
         vkBeginCommandBuffer(cmd, &bi);
-        vkCmdResetQueryPool(cmd, tsPool, 0, 2);
-        pfnWriteTs2(cmd, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, tsPool, 0);
+        if (tsPool != VK_NULL_HANDLE) {
+            vkCmdResetQueryPool(cmd, tsPool, 0, 2);
+            pfnWriteTs2(cmd, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, tsPool, 0);
+        }
 
         VkClearValue clearCol{};
         clearCol.color = {{0.0f, 0.0f, 0.0f, 1.0f}};
@@ -845,7 +964,9 @@ int main(int argc, char** argv) {
         }
 
         vkCmdEndRenderPass(cmd);
-        pfnWriteTs2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, tsPool, 1);
+        if (tsPool != VK_NULL_HANDLE) {
+            pfnWriteTs2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, tsPool, 1);
+        }
         vkEndCommandBuffer(cmd);
         submitAndWait(cmd);
         vkResetCommandBuffer(cmd, 0);
@@ -855,7 +976,8 @@ int main(int argc, char** argv) {
 
         uint64_t ts[2]{0, 0};
         double gpuMs = -1.0;
-        if (vkGetQueryPoolResults(dev, tsPool, 0, 2, sizeof(ts), ts, sizeof(uint64_t),
+        if (tsPool != VK_NULL_HANDLE &&
+            vkGetQueryPoolResults(dev, tsPool, 0, 2, sizeof(ts), ts, sizeof(uint64_t),
                                   VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) == VK_SUCCESS &&
             ts[1] >= ts[0]) {
             gpuMs = static_cast<double>(ts[1] - ts[0]) * static_cast<double>(tsPeriodNs) * 1e-6;
@@ -872,7 +994,7 @@ int main(int argc, char** argv) {
 
     // 9. Clean Shutdown (verifies 0 leaked Vulkan handles under Validation Layer!)
     vkDeviceWaitIdle(dev);
-    vkDestroyQueryPool(dev, tsPool, nullptr);
+    if (tsPool != VK_NULL_HANDLE) vkDestroyQueryPool(dev, tsPool, nullptr);
     vkDestroyBuffer(dev, readbackBuf.buf, nullptr); vkFreeMemory(dev, readbackBuf.mem, nullptr);
     vkDestroyPipeline(dev, pipeline, nullptr);
     vkDestroyPipelineLayout(dev, pipeLayout, nullptr);

@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <limits>
 
 namespace rfe {
 namespace {
@@ -239,12 +240,49 @@ struct Ktx2LevelIndex {
 };
 static_assert(sizeof(Ktx2LevelIndex) == 24, "KTX2 level index entry must be 24 bytes");
 
+uint32_t maxMipLevels(uint32_t w, uint32_t h) {
+    uint32_t maxDim = std::max(w, h);
+    uint32_t levels = 1;
+    while (maxDim > 1u) {
+        maxDim >>= 1;
+        ++levels;
+    }
+    return levels;
+}
+
+uint64_t expectedMipBytes(uint32_t w, uint32_t h, uint32_t vkFormat) {
+    switch (static_cast<VkFormat>(vkFormat)) {
+        case VK_FORMAT_BC7_UNORM_BLOCK:
+        case VK_FORMAT_BC7_SRGB_BLOCK: {
+            uint64_t bx = (static_cast<uint64_t>(w) + 3ULL) / 4ULL;
+            uint64_t by = (static_cast<uint64_t>(h) + 3ULL) / 4ULL;
+            return bx * by * 16ULL;
+        }
+        case VK_FORMAT_R8G8B8A8_UNORM:
+        case VK_FORMAT_R8G8B8A8_SRGB:
+            return static_cast<uint64_t>(w) * static_cast<uint64_t>(h) * 4ULL;
+        default:
+            return 0ULL;
+    }
+}
+
 } // namespace
 
 void TextureCodec::encodeBC7(uint32_t width, uint32_t height, const uint8_t* rgba, std::vector<uint8_t>& outBlocks) {
-    uint32_t blocksX = (width + 3u) / 4u;
-    uint32_t blocksY = (height + 3u) / 4u;
-    outBlocks.resize(static_cast<size_t>(blocksX) * blocksY * 16u);
+    if (!rgba || width == 0 || height == 0) {
+        outBlocks.clear();
+        return;
+    }
+    uint64_t blocksX64 = (static_cast<uint64_t>(width) + 3ULL) / 4ULL;
+    uint64_t blocksY64 = (static_cast<uint64_t>(height) + 3ULL) / 4ULL;
+    if (blocksX64 == 0 || blocksY64 == 0 ||
+        blocksX64 > (std::numeric_limits<size_t>::max() / 16ULL) / blocksY64) {
+        outBlocks.clear();
+        return;
+    }
+    uint32_t blocksX = static_cast<uint32_t>(blocksX64);
+    uint32_t blocksY = static_cast<uint32_t>(blocksY64);
+    outBlocks.resize(static_cast<size_t>(blocksX64 * blocksY64 * 16ULL));
 
     for (uint32_t by = 0; by < blocksY; ++by) {
         for (uint32_t bx = 0; bx < blocksX; ++bx) {
@@ -313,26 +351,49 @@ bool TextureCodec::saveKtx2(const std::string& path, const Ktx2Image& img) {
     hdr.levelCount = levelCount;
     hdr.supercompressionScheme = 0; // Uncompressed KTX2 payload (GPU-ready BC7 blocks!)
 
-    // Minimal valid KTX2 Data Format Descriptor (DFD) for BC7_UNORM / RGBA8 (44 bytes)
-    uint32_t dfd[11]{};
-    dfd[0] = sizeof(dfd);                // totalSize
-    dfd[1] = 0;                          // vendorId=0, descriptorType=0 (basic)
-    dfd[2] = (2u) | (40u << 16);         // versionNumber=2, descriptorBlockSize=40
-    dfd[3] = (img.vkFormat == VK_FORMAT_BC7_UNORM_BLOCK) ? 134u : 1u; // colorModel (134=BC7, 1=RGBSDA)
-    dfd[4] = (3u) | (3u << 8);           // texelBlockDimension 4x4 (stored as dim-1)
-    dfd[5] = (img.vkFormat == VK_FORMAT_BC7_UNORM_BLOCK) ? 16u : 4u;  // bytesPlane0
-    dfd[6] = 0;
-    dfd[7] = (127u << 16);               // sample0 bitLength-1
-    dfd[8] = 0;
-    dfd[9] = 0;
-    dfd[10] = 0xFFFFFFFFu;
+    // Valid Khronos KTX2 Data Format Descriptor (DFD) for BC7_UNORM (44 bytes) or RGBA8 (92 bytes)
+    const bool isBC7 = (img.vkFormat == VK_FORMAT_BC7_UNORM_BLOCK || img.vkFormat == VK_FORMAT_BC7_SRGB_BLOCK);
+    std::vector<uint32_t> dfd;
+    if (isBC7) {
+        dfd.resize(11, 0u);
+        dfd[0] = static_cast<uint32_t>(dfd.size() * sizeof(uint32_t)); // totalSize = 44
+        dfd[1] = 0u;                                                   // vendorId=0, descriptorType=0 (basic)
+        dfd[2] = (2u) | (40u << 16);                                   // versionNumber=2, descriptorBlockSize=40
+        dfd[3] = 134u | (1u << 8) | (1u << 16);                        // colorModel=BC7(134), primaries=BT709(1), transfer=linear(1)
+        dfd[4] = (3u) | (3u << 8);                                     // texelBlockDimension 4x4 (stored as dim-1)
+        dfd[5] = 16u;                                                  // bytesPlane0 = 16
+        dfd[6] = 0u;
+        dfd[7] = (127u << 16);                                         // sample0: bitOffset=0, bitLength-1=127, channelType=0
+        dfd[8] = 0u;
+        dfd[9] = 0u;
+        dfd[10] = 0xFFFFFFFFu;
+    } else {
+        // 1x1 block DFD with 4x 8-bit RGBSDA sample descriptors (R=0, G=1, B=2, A=15)
+        dfd.resize(23, 0u);
+        dfd[0] = static_cast<uint32_t>(dfd.size() * sizeof(uint32_t)); // totalSize = 92
+        dfd[1] = 0u;                                                   // vendorId=0, descriptorType=0 (basic)
+        dfd[2] = (2u) | (88u << 16);                                   // versionNumber=2, descriptorBlockSize=24 + 4*16 = 88
+        dfd[3] = 1u | (1u << 8) | (1u << 16);                          // colorModel=RGBSDA(1), primaries=BT709(1), transfer=linear(1)
+        dfd[4] = 0u;                                                   // texelBlockDimension 1x1 (stored as dim-1)
+        dfd[5] = 4u;                                                   // bytesPlane0 = 4
+        dfd[6] = 0u;
+        const uint32_t channels[4] = {0u, 1u, 2u, 15u};                // KHR_DF_CHANNEL_RGBSDA_{RED,GREEN,BLUE,ALPHA}
+        for (uint32_t c = 0; c < 4; ++c) {
+            size_t base = 7u + c * 4u;
+            dfd[base + 0] = (c * 8u) | (7u << 16) | (channels[c] << 24); // bitOffset, bitLength-1=7, channelType
+            dfd[base + 1] = 0u;                                          // samplePosition
+            dfd[base + 2] = 0u;                                          // sampleLower
+            dfd[base + 3] = 255u;                                        // sampleUpper
+        }
+    }
 
+    const uint32_t dfdByteLen = static_cast<uint32_t>(dfd.size() * sizeof(uint32_t));
     uint64_t dfdOffset = sizeof(Ktx2Header) + static_cast<uint64_t>(levelCount) * sizeof(Ktx2LevelIndex);
     hdr.dfdByteOffset = static_cast<uint32_t>(dfdOffset);
-    hdr.dfdByteLength = sizeof(dfd);
+    hdr.dfdByteLength = dfdByteLen;
 
     // Align first mip level payload to 16 bytes (per KTX2 BC7 block alignment rule)
-    uint64_t dataCursor = (dfdOffset + sizeof(dfd) + 15ULL) & ~15ULL;
+    uint64_t dataCursor = (dfdOffset + dfdByteLen + 15ULL) & ~15ULL;
 
     // KTX2 stores smallest mip first in file, levelIndex[0] points to largest mip (level 0)
     std::vector<Ktx2LevelIndex> indices(levelCount);
@@ -348,9 +409,9 @@ bool TextureCodec::saveKtx2(const std::string& path, const Ktx2Image& img) {
 
     f.write(reinterpret_cast<const char*>(&hdr), sizeof(hdr));
     f.write(reinterpret_cast<const char*>(indices.data()), static_cast<std::streamsize>(indices.size() * sizeof(Ktx2LevelIndex)));
-    f.write(reinterpret_cast<const char*>(dfd), sizeof(dfd));
+    f.write(reinterpret_cast<const char*>(dfd.data()), static_cast<std::streamsize>(dfdByteLen));
 
-    uint64_t filePos = dfdOffset + sizeof(dfd);
+    uint64_t filePos = dfdOffset + dfdByteLen;
     const char zeros[16] = {};
     for (int lvl = static_cast<int>(levelCount) - 1; lvl >= 0; --lvl) {
         uint64_t target = indices[static_cast<size_t>(lvl)].byteOffset;
@@ -367,18 +428,31 @@ bool TextureCodec::saveKtx2(const std::string& path, const Ktx2Image& img) {
 
 bool TextureCodec::loadKtx2(const std::string& path, Ktx2Image& outImg) {
     outImg = {};
-    std::ifstream f(path, std::ios::binary);
+    std::ifstream f(path, std::ios::binary | std::ios::ate);
     if (!f) return false;
+
+    std::streampos endPos = f.tellg();
+    if (endPos < static_cast<std::streampos>(sizeof(Ktx2Header))) return false;
+    const uint64_t fileSize = static_cast<uint64_t>(endPos);
+    f.seekg(0, std::ios::beg);
 
     Ktx2Header hdr{};
     f.read(reinterpret_cast<char*>(&hdr), sizeof(hdr));
     if (!f.good()) return false;
     if (std::memcmp(hdr.identifier, kKtx2Magic, 12) != 0) return false;
-    if (hdr.pixelWidth == 0 || hdr.pixelHeight == 0 || hdr.levelCount == 0 || hdr.levelCount > 16) return false;
+    constexpr uint32_t kMaxTexDim = 16384u;
+    if (hdr.pixelWidth == 0 || hdr.pixelWidth > kMaxTexDim ||
+        hdr.pixelHeight == 0 || hdr.pixelHeight > kMaxTexDim) return false;
+    if (hdr.pixelDepth != 0 || hdr.layerCount > 1 || hdr.faceCount != 1) return false;
+    const uint32_t maxMips = maxMipLevels(hdr.pixelWidth, hdr.pixelHeight);
+    if (hdr.levelCount == 0 || hdr.levelCount > maxMips) return false;
     if (hdr.supercompressionScheme != 0) return false;
 
+    const uint64_t indexBytes = static_cast<uint64_t>(hdr.levelCount) * sizeof(Ktx2LevelIndex);
+    if (indexBytes > fileSize - sizeof(Ktx2Header)) return false;
+
     std::vector<Ktx2LevelIndex> indices(hdr.levelCount);
-    f.read(reinterpret_cast<char*>(indices.data()), static_cast<std::streamsize>(indices.size() * sizeof(Ktx2LevelIndex)));
+    f.read(reinterpret_cast<char*>(indices.data()), static_cast<std::streamsize>(indexBytes));
     if (!f.good()) return false;
 
     outImg.width = hdr.pixelWidth;
@@ -389,11 +463,19 @@ bool TextureCodec::loadKtx2(const std::string& path, Ktx2Image& outImg) {
     uint32_t w = hdr.pixelWidth;
     uint32_t h = hdr.pixelHeight;
     for (uint32_t lvl = 0; lvl < hdr.levelCount; ++lvl) {
+        const uint64_t expBytes = expectedMipBytes(w, h, hdr.vkFormat);
+        const uint64_t byteOffset = indices[lvl].byteOffset;
+        const uint64_t byteLength = indices[lvl].byteLength;
+        if (expBytes == 0ULL || byteLength != expBytes ||
+            byteOffset > fileSize || byteLength > fileSize - byteOffset) {
+            outImg = {};
+            return false;
+        }
         auto& mip = outImg.mips[lvl];
         mip.width = w;
         mip.height = h;
-        mip.data.resize(static_cast<size_t>(indices[lvl].byteLength));
-        f.seekg(static_cast<std::streamoff>(indices[lvl].byteOffset), std::ios::beg);
+        mip.data.resize(static_cast<size_t>(byteLength));
+        f.seekg(static_cast<std::streamoff>(byteOffset), std::ios::beg);
         f.read(reinterpret_cast<char*>(mip.data.data()), static_cast<std::streamsize>(mip.data.size()));
         if (!f.good()) {
             outImg = {};

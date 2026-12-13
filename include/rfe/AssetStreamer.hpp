@@ -62,7 +62,9 @@ private:
     void workerLoop();
 
     std::atomic<bool> running_{false};
+    std::mutex lifecycleMutex_;
     std::vector<std::thread> workers_;
+    std::atomic<uint32_t> workerCount_{0};
 
     mutable std::mutex jobMutex_;
     std::condition_variable jobCv_;

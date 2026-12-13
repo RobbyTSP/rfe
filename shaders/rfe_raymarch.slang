@@ -41,7 +41,7 @@ public float rfeConeTraceShadow(
         float3 p = worldPos + sunDir * t;
         if (p.y > minElev + elevSpan + 140.0) break;
 
-        float coneRadius = max(14.0, t * coneTanAngle);
+        float coneRadius = max(1.0, t * coneTanAngle);
         float h = rfeSampleDem(heightmap, p.xz, originNorm, worldSize, minElev, elevSpan);
         float clearance = p.y - h;
 
@@ -121,7 +121,8 @@ public float3 rfeRaymarchVolumetricSun(
     float elevSpan,
     float2 ditherSeed
 ) {
-    float marchDist = min(maxDist, 14000.0);
+    float marchDist = clamp(maxDist, 0.0, 14000.0);
+    if (marchDist <= 0.0) return float3(0.0);
     const int kSteps = 10;
     float stepSize = marchDist / float(kSteps);
     float dither = frac(52.9829189 * frac(dot(ditherSeed, float2(0.06711056, 0.00583715))));

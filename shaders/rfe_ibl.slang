@@ -24,26 +24,31 @@ public float3 rfeSampleSkyIBL(
 ) {
     float3 d = normalize(dir);
     float up = clamp(d.y, -1.0, 1.0);
+    float r = clamp(roughness, 0.0, 1.0);
+    float sLen2 = dot(sunDir, sunDir);
+    float3 sd = (sLen2 > 1e-8) ? (sunDir * rsqrt(sLen2)) : float3(0.0, 1.0, 0.0);
 
     // Upper hemisphere: smooth sky dome gradient blurred by roughness
-    float horizPow = lerp(3.4, 1.2, roughness);
+    float horizPow = lerp(3.4, 1.2, r);
     float hMask = pow(1.0 - clamp(abs(up), 0.0, 1.0), horizPow);
-    float3 skyEnv = lerp(skyZenith, skyHorizon, clamp(hMask + roughness * 0.25, 0.0, 1.0));
+    float3 skyEnv = lerp(skyZenith, skyHorizon, clamp(hMask + r * 0.25, 0.0, 1.0));
 
     // Solar reflection / alpenglow lobe on the sky dome
-    float sunAlign = max(dot(d, normalize(sunDir)), 0.0);
-    float lobeExp = lerp(96.0, 5.0, roughness * roughness);
-    float sunLobe = pow(sunAlign, lobeExp) * lerp(1.65, 0.28, roughness) * (1.0 - overcast * 0.80);
-    skyEnv += sunCol * sunLobe * clamp(sunDir.y * 4.0 + 0.35, 0.0, 1.0);
+    float sunAlign = max(dot(d, sd), 0.0);
+    float lobeExp = lerp(96.0, 5.0, r * r);
+    float sunLobe = pow(sunAlign, lobeExp) * lerp(1.65, 0.28, r) * (1.0 - overcast * 0.80);
+    skyEnv += sunCol * sunLobe * clamp(sd.y * 4.0 + 0.35, 0.0, 1.0);
 
     // Lower hemisphere: snow-covered Himalayan valley ground bounce
-    float3 groundBounce = lerp(skyHorizon * 0.42, float3(0.28, 0.34, 0.44) * max(sunDir.y + 0.15, 0.08), 0.5);
-    float3 env = lerp(groundBounce, skyEnv, smoothstep(-0.18 - roughness * 0.2, 0.12 + roughness * 0.2, up));
+    float3 groundBounce = lerp(skyHorizon * 0.42, float3(0.28, 0.34, 0.44) * max(sd.y + 0.15, 0.08), 0.5);
+    float3 env = lerp(groundBounce, skyEnv, smoothstep(-0.18 - r * 0.2, 0.12 + r * 0.2, up));
 
     // Electric-blue lightning sky dome flash reflected across ice, wet rock & metallic surfaces
     if (lightningFlash > 0.005) {
-        float boltAlign = max(dot(d, normalize(boltDir)), 0.0);
-        float boltLobe = pow(boltAlign, lerp(24.0, 3.0, roughness));
+        float bLen2 = dot(boltDir, boltDir);
+        float3 bd = (bLen2 > 1e-8) ? (boltDir * rsqrt(bLen2)) : float3(0.0, 1.0, 0.0);
+        float boltAlign = max(dot(d, bd), 0.0);
+        float boltLobe = pow(boltAlign, lerp(24.0, 3.0, r));
         env += float3(0.55, 0.78, 1.55) * lightningFlash * (0.45 + 1.85 * boltLobe);
     }
 

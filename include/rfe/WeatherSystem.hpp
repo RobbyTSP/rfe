@@ -57,6 +57,7 @@ private:
     float overcast_ = 0.0f;
     float freshSnow_ = 0.0f;
     float flash_ = 0.0f;
+    bool pendingThunder_ = false;
     float nextStrikeTimer_ = 4.0f;
     float strikeSeed_ = 1.0f;
     glm::vec3 strikeDir_{0.45f, 0.28f, 0.85f};

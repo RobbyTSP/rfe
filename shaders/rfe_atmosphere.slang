@@ -20,7 +20,8 @@ static const float3 kBetaOzone    = float3(0.650e-3,  1.881e-3,  0.085e-3);
 
 float2 raySphereIntersect(float3 ro, float3 rd, float rad) {
     float b = dot(ro, rd);
-    float c = dot(ro, ro) - rad * rad;
+    float rLen = length(ro);
+    float c = (rLen - rad) * (rLen + rad);
     float d = b * b - c;
     if (d < 0.0) return float2(-1.0, -1.0);
     float sd = sqrt(d);
@@ -177,7 +178,9 @@ public float3 rfeEvalBrunetonSky(
     sky = lerp(sky, overcastSky, overcast * 0.86);
 
     if (lightningFlash > 0.005) {
-        float boltScatter = pow(max(dot(rd, normalize(boltDir)), 0.0), 2.2) * 0.65 + 0.35;
+        float bLen2 = dot(boltDir, boltDir);
+        float3 bd = (bLen2 > 1e-8) ? (boltDir * rsqrt(bLen2)) : float3(0.0, 1.0, 0.0);
+        float boltScatter = pow(max(dot(rd, bd), 0.0), 2.2) * 0.65 + 0.35;
         sky += float3(0.32, 0.48, 1.10) * lightningFlash * boltScatter * 1.15;
     }
 

@@ -149,13 +149,13 @@ private:
     std::vector<Crevasse> crevasses_;
     std::vector<GlacialLake> lakes_;
 
-    void buildChunks(const VulkanContext& ctx);
-    void buildCdlodResources(const VulkanContext& ctx);
+    bool buildChunks(const VulkanContext& ctx);
+    bool buildCdlodResources(const VulkanContext& ctx);
     void selectCdlodNode(VkCommandBuffer cmd, VkPipelineLayout layout, const glm::mat4& viewProj,
                          const glm::vec3& camPos, int lod, int ix, int iz,
                          float nodeX, float nodeZ, float nodeSize) const;
-    void buildMinimapTexture(const VulkanContext& ctx);
-    void buildHeightmapTexture(const VulkanContext& ctx);
+    bool buildMinimapTexture(const VulkanContext& ctx);
+    bool buildHeightmapTexture(const VulkanContext& ctx);
     void initLandmarks();
     void initKhumbuCrevasses();
     void initGlacialLakes();

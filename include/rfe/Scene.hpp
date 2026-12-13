@@ -201,7 +201,7 @@ private:
     std::array<Buffer, VulkanContext::kMaxFramesInFlight> instanceBuffers_{};
     std::array<GpuInstanceData*, VulkanContext::kMaxFramesInFlight> instanceMapped_{};
 
-    std::vector<InstancedBatch> batches_;
+    std::array<std::vector<InstancedBatch>, VulkanContext::kMaxFramesInFlight> batches_;
     std::unordered_map<const Mesh*, std::vector<GpuInstanceData>> scratchBuckets_;
     SceneStats stats_{};
 };

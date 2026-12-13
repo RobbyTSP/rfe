@@ -45,6 +45,10 @@ struct PluginHostContext {
     const Mesh* flagMesh = nullptr;
 
     // Host utility callbacks
+    // ABI NOTE (RFE-076): std::function layout is compiler/stdlib-dependent.
+    // All plugins MUST be compiled with the same C++ toolchain and stdlib ABI
+    // as the host binary (guarded by kPluginApiVersion). Future ABI v2 should
+    // replace these with plain C function pointers + void* userData.
     std::function<void(const char* tag, const char* msg)> log;
     std::function<void(const char* text, float durationSec)> showAlert;
 };
@@ -72,7 +76,7 @@ struct LoadedPluginRecord {
 class PluginManager {
 public:
     PluginManager() = default;
-    ~PluginManager() = default;
+    ~PluginManager();
 
     PluginManager(const PluginManager&) = delete;
     PluginManager& operator=(const PluginManager&) = delete;
@@ -97,6 +101,8 @@ public:
     std::string summaryNames() const;
 
 private:
+    bool loadPluginInternal(const std::string& soPath, const PluginHostContext& host, bool trackExplicit);
+
     std::string lastDirPath_;
     std::vector<std::string> explicitPaths_;
     std::vector<LoadedPluginRecord> plugins_;

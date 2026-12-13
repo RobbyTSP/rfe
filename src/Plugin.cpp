@@ -6,22 +6,49 @@
 
 namespace rfe {
 
+PluginManager::~PluginManager() {
+    for (auto it = plugins_.rbegin(); it != plugins_.rend(); ++it) {
+        if (it->instance) {
+            try {
+                if (it->destroyFn) it->destroyFn(it->instance);
+            } catch (...) {
+                RFE_LOG("Plugin", "Exception caught while destroying plugin '%s' in ~PluginManager()",
+                        it->info.name ? it->info.name : "Unnamed");
+            }
+            it->instance = nullptr;
+        }
+        if (it->dlHandle) {
+            dlclose(it->dlHandle);
+            it->dlHandle = nullptr;
+        }
+    }
+    plugins_.clear();
+}
+
 bool PluginManager::loadPlugin(const std::string& soPath, const PluginHostContext& host) {
+    return loadPluginInternal(soPath, host, true);
+}
+
+bool PluginManager::loadPluginInternal(const std::string& soPath, const PluginHostContext& host, bool trackExplicit) {
     if (soPath.empty()) return false;
 
+    std::error_code ec;
+    std::filesystem::path canon = std::filesystem::weakly_canonical(soPath, ec);
+    const std::string canonicalPath = (!ec && !canon.empty()) ? canon.string() : soPath;
+
     for (const auto& existing : plugins_) {
-        if (existing.path == soPath) {
-            RFE_LOG("Plugin", "Plugin already loaded: %s", soPath.c_str());
+        if (existing.path == canonicalPath) {
+            RFE_LOG("Plugin", "Plugin already loaded: %s", canonicalPath.c_str());
             return false;
         }
     }
 
     // Clear previous dlerror state
     dlerror();
-    void* handle = dlopen(soPath.c_str(), RTLD_NOW | RTLD_LOCAL);
+    void* handle = dlopen(canonicalPath.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!handle) {
         const char* err = dlerror();
-        RFE_LOG("Plugin", "dlopen failed for '%s': %s", soPath.c_str(), err ? err : "unknown error");
+        RFE_LOG("Plugin", "dlopen failed for '%s': %s", canonicalPath.c_str(), err ? err : "unknown error");
         return false;
     }
 
@@ -34,7 +61,7 @@ bool PluginManager::loadPlugin(const std::string& soPath, const PluginHostContex
     auto destroyFn = reinterpret_cast<DestroyFn>(dlsym(handle, "rfeDestroyPlugin"));
 
     if (!apiVerFn || !createFn || !destroyFn) {
-        RFE_LOG("Plugin", "Skipping '%s': missing RFE_EXPORT_PLUGIN entry points", soPath.c_str());
+        RFE_LOG("Plugin", "Skipping '%s': missing RFE_EXPORT_PLUGIN entry points", canonicalPath.c_str());
         dlclose(handle);
         return false;
     }
@@ -42,44 +69,64 @@ bool PluginManager::loadPlugin(const std::string& soPath, const PluginHostContex
     uint32_t ver = apiVerFn();
     if (ver != kPluginApiVersion) {
         RFE_LOG("Plugin", "ABI mismatch for '%s': plugin API v%u != engine API v%u",
-                soPath.c_str(), ver, kPluginApiVersion);
+                canonicalPath.c_str(), ver, kPluginApiVersion);
         dlclose(handle);
         return false;
     }
 
-    Plugin* inst = createFn();
+    Plugin* inst = nullptr;
+    try {
+        inst = createFn();
+    } catch (...) {
+        RFE_LOG("Plugin", "Exception thrown in rfeCreatePlugin() for '%s'", canonicalPath.c_str());
+        dlclose(handle);
+        return false;
+    }
     if (!inst) {
-        RFE_LOG("Plugin", "rfeCreatePlugin() returned null for '%s'", soPath.c_str());
+        RFE_LOG("Plugin", "rfeCreatePlugin() returned null for '%s'", canonicalPath.c_str());
         dlclose(handle);
         return false;
     }
 
-    PluginInfo pInfo = inst->info();
-    if (!inst->onLoad(host)) {
-        RFE_LOG("Plugin", "Plugin '%s' v%s returned false from onLoad()",
+    PluginInfo pInfo{};
+    bool loadedOk = false;
+    try {
+        pInfo = inst->info();
+        loadedOk = inst->onLoad(host);
+    } catch (...) {
+        RFE_LOG("Plugin", "Exception thrown in info()/onLoad() for '%s'", canonicalPath.c_str());
+        loadedOk = false;
+    }
+    if (!loadedOk) {
+        RFE_LOG("Plugin", "Plugin '%s' v%s failed to load",
                 pInfo.name ? pInfo.name : "?", pInfo.version ? pInfo.version : "?");
-        destroyFn(inst);
+        try {
+            destroyFn(inst);
+        } catch (...) {
+            RFE_LOG("Plugin", "Exception thrown in rfeDestroyPlugin() for '%s'", canonicalPath.c_str());
+        }
         dlclose(handle);
         return false;
     }
 
     LoadedPluginRecord rec{};
-    rec.path = soPath;
+    rec.path = canonicalPath;
     rec.info = pInfo;
     rec.dlHandle = handle;
     rec.instance = inst;
     rec.destroyFn = destroyFn;
     plugins_.push_back(std::move(rec));
 
-    if (std::find(explicitPaths_.begin(), explicitPaths_.end(), soPath) == explicitPaths_.end()) {
-        explicitPaths_.push_back(soPath);
+    if (trackExplicit &&
+        std::find(explicitPaths_.begin(), explicitPaths_.end(), canonicalPath) == explicitPaths_.end()) {
+        explicitPaths_.push_back(canonicalPath);
     }
 
     RFE_LOG("Plugin", "Loaded plugin '%s' v%s by %s (%s)",
             pInfo.name ? pInfo.name : "Unnamed",
             pInfo.version ? pInfo.version : "0.0.0",
             pInfo.author ? pInfo.author : "Unknown",
-            soPath.c_str());
+            canonicalPath.c_str());
     return true;
 }
 
@@ -102,7 +149,7 @@ uint32_t PluginManager::loadDirectory(const std::string& dirPath, const PluginHo
 
     uint32_t loaded = 0;
     for (const auto& p : soFiles) {
-        if (loadPlugin(p, host)) ++loaded;
+        if (loadPluginInternal(p, host, false)) ++loaded;
     }
     RFE_LOG("Plugin", "Scanned '%s': loaded %u/%zu plugin(s)", dirPath.c_str(), loaded, soFiles.size());
     return loaded;
@@ -120,8 +167,18 @@ void PluginManager::unloadAll(const PluginHostContext& host) {
     for (auto it = plugins_.rbegin(); it != plugins_.rend(); ++it) {
         if (it->instance) {
             RFE_LOG("Plugin", "Unloading plugin '%s'...", it->info.name ? it->info.name : "Unnamed");
-            it->instance->onUnload(host);
-            if (it->destroyFn) it->destroyFn(it->instance);
+            try {
+                it->instance->onUnload(host);
+            } catch (...) {
+                RFE_LOG("Plugin", "Exception thrown in onUnload() for '%s'",
+                        it->info.name ? it->info.name : "Unnamed");
+            }
+            try {
+                if (it->destroyFn) it->destroyFn(it->instance);
+            } catch (...) {
+                RFE_LOG("Plugin", "Exception thrown in rfeDestroyPlugin() for '%s'",
+                        it->info.name ? it->info.name : "Unnamed");
+            }
             it->instance = nullptr;
         }
         if (it->dlHandle) {

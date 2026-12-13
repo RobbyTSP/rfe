@@ -51,6 +51,7 @@ public:
     void setMouseCaptured(bool captured);
     bool isMouseCaptured() const { return mouseCaptured_; }
     bool hasFocus() const { return hasFocus_; }
+    bool shouldClose() const { return shouldClose_; }
 
     bool isKeyDown(Key k) const;
     bool isMouseButtonDown(int button) const; // 1 = LMB, 3 = RMB
@@ -98,6 +99,7 @@ private:
     bool fullscreen_ = false;
     bool mouseCaptured_ = false;
     bool hasFocus_ = true;
+    bool shouldClose_ = false;
     bool keys_[static_cast<size_t>(Key::Count)]{};
     bool mouseButtons_[8]{};
     float mouseX_ = 0.0f;

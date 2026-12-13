@@ -7,8 +7,8 @@
 namespace rfe {
 
 void DebugUI::pushFrametime(float cpuMs, float gpuMs) {
-    cpuHistory_[histHead_] = std::clamp(cpuMs, 0.0f, 200.0f);
-    gpuHistory_[histHead_] = std::clamp(gpuMs, 0.0f, 200.0f);
+    cpuHistory_[histHead_] = std::isfinite(cpuMs) ? std::clamp(cpuMs, 0.0f, 200.0f) : 0.0f;
+    gpuHistory_[histHead_] = std::isfinite(gpuMs) ? std::clamp(gpuMs, 0.0f, 200.0f) : 0.0f;
     histHead_ = (histHead_ + 1) % kHistorySize;
     if (histCount_ < kHistorySize) ++histCount_;
 }
@@ -155,6 +155,7 @@ bool DebugUI::checkbox(const std::string& text, bool& value) {
 }
 
 bool DebugUI::sliderFloat(const std::string& text, float& value, float minVal, float maxVal, const char* valueFmt) {
+    if (inRow_) endRow();
     uint32_t id = nextWidgetId_++;
     float innerW = panelW_ - 2.0f * padX_;
     float x = panelX_ + padX_;
@@ -198,7 +199,14 @@ bool DebugUI::sliderFloat(const std::string& text, float& value, float minVal, f
         hud_->drawRect(cmd_, thumbX, trackY - 2.0f, 6.0f, trackH + 4.0f, {0.96f, 0.98f, 1.0f, 1.0f});
 
         char valBuf[32];
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wformat-nonliteral"
+#endif
         std::snprintf(valBuf, sizeof(valBuf), valueFmt ? valueFmt : "%.2f", value);
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
         hud_->drawText(cmd_, valBuf, trackX + trackW + 8.0f, y + 2.0f, 0.54f, {1.0f, 0.88f, 0.45f, 1.0f});
     }
 
@@ -238,22 +246,20 @@ bool DebugUI::button(const std::string& text, float width, bool highlighted) {
 
 void DebugUI::plotFrametimeGraph(const std::string& title, float height, float maxMs) {
     if (!hud_) return;
+    maxMs = std::isfinite(maxMs) ? std::max(maxMs, 0.1f) : 33.3f;
     float innerW = panelW_ - 2.0f * padX_;
     float x = panelX_ + padX_;
     float y = cursorY_;
 
-    float minV = 999.0f, maxV = 0.0f, sumV = 0.0f;
+    float sumV = 0.0f;
     std::vector<float> sorted;
     sorted.reserve(histCount_);
     for (size_t i = 0; i < histCount_; ++i) {
         float v = cpuHistory_[i];
-        minV = std::min(minV, v);
-        maxV = std::max(maxV, v);
         sumV += v;
         sorted.push_back(v);
     }
     float avgV = (histCount_ > 0) ? (sumV / static_cast<float>(histCount_)) : 0.0f;
-    if (histCount_ == 0) minV = 0.0f;
     float p99V = avgV;
     if (!sorted.empty()) {
         std::sort(sorted.begin(), sorted.end());

@@ -18,12 +18,14 @@ void WeatherSystem::cycleNext() {
 
 void WeatherSystem::triggerLightning() {
     flash_ = 1.0f;
+    pendingThunder_ = true;
     strikeSeed_ = std::fmod(strikeSeed_ * 1.6180339f + 0.37f, 100.0f);
     float az = strikeSeed_ * 6.283185f;
     strikeDir_ = glm::normalize(glm::vec3(std::cos(az) * 0.92f, 0.26f, std::sin(az) * 0.92f));
 }
 
 WeatherState WeatherSystem::update(float dt, float totalTime, float altitudeM, const glm::vec3& worldPos) {
+    float stepDt = (!std::isfinite(dt) || dt <= 0.0f) ? 0.0f : std::min(dt, 0.25f);
     float basePrecip = 0.0f, tWind = 6.0f, tFog = 0.0f, tOvercast = 0.0f;
     float cloudMode = 0.0f;
     const char* wName = "CLEAR";
@@ -65,7 +67,7 @@ WeatherState WeatherSystem::update(float dt, float totalTime, float altitudeM, c
     const char* zoneName = "CLEAR";
 
     if (basePrecip > 0.01f) {
-        if (targetType_ == WeatherType::Rain && altitudeM < 5400.0f) {
+        if (targetType_ == WeatherType::Rain) {
             // Explicit Rain preset stays mostly rain up to Base Camp, transitioning above 5100m
             altSnowFrac = std::clamp((altitudeM - 5050.0f) / 550.0f, 0.0f, 1.0f);
             altRainFrac = 1.0f - altSnowFrac;
@@ -93,7 +95,7 @@ WeatherState WeatherSystem::update(float dt, float totalTime, float altitudeM, c
     tOvercast = std::clamp(tOvercast * (0.85f + 0.18f * frontIntensity), 0.0f, 0.98f);
 
     // Realistic meteorological transition (~10-15s gradual buildup instead of instant snap)
-    float blend = 1.0f - std::exp(-0.24f * dt);
+    float blend = 1.0f - std::exp(-0.24f * stepDt);
     rain_     += (tRain - rain_) * blend;
     snow_     += (tSnow - snow_) * blend;
     wind_     += (tWind - wind_) * blend;
@@ -102,26 +104,28 @@ WeatherState WeatherSystem::update(float dt, float totalTime, float altitudeM, c
 
     // Fresh lying snow accumulation (builds up in snow/blizzard, melts slowly in rain/clear)
     if (snow_ > 0.1f) {
-        freshSnow_ = std::min(1.0f, freshSnow_ + snow_ * 0.025f * dt);
+        freshSnow_ = std::min(1.0f, freshSnow_ + snow_ * 0.025f * stepDt);
     } else {
         float meltRate = (rain_ > 0.2f) ? 0.020f : 0.004f;
-        freshSnow_ = std::max(0.0f, freshSnow_ - meltRate * dt);
+        freshSnow_ = std::max(0.0f, freshSnow_ - meltRate * stepDt);
     }
 
-    bool thunder = false;
-    if (targetType_ == WeatherType::Thunderstorm || targetType_ == WeatherType::Blizzard) {
-        nextStrikeTimer_ -= dt;
+    if (stepDt > 0.0f && (targetType_ == WeatherType::Thunderstorm || targetType_ == WeatherType::Blizzard)) {
+        nextStrikeTimer_ -= stepDt;
         if (nextStrikeTimer_ <= 0.0f) {
             triggerLightning();
-            thunder = true;
             float baseInt = (targetType_ == WeatherType::Thunderstorm) ? 3.2f : 9.0f;
             nextStrikeTimer_ = baseInt + std::fmod(totalTime * 3.71f, 4.5f);
         }
     }
+    bool thunder = pendingThunder_;
+    pendingThunder_ = false;
 
     // Double-flicker realistic lightning decay
-    flash_ *= std::exp(-7.5f * dt);
-    if (flash_ < 0.005f) flash_ = 0.0f;
+    if (stepDt > 0.0f) {
+        flash_ *= std::exp(-7.5f * stepDt);
+        if (flash_ < 0.005f) flash_ = 0.0f;
+    }
 
     // RFE 0.7.9: Multi-harmonic Himalayan Jetstream & Hurricane Gust Simulation
     float gWave1 = 0.5f + 0.5f * std::sin(totalTime * 0.52f + worldPos.x * 0.0014f);

@@ -7,8 +7,10 @@
 #include <cctype>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <sstream>
 
@@ -45,7 +47,21 @@ struct JsonVal {
         auto it = oVal.find(key);
         return (it != oVal.end()) ? &it->second : nullptr;
     }
-    int asInt(int def = -1) const { return (type == Type::Number) ? static_cast<int>(std::llround(nVal)) : def; }
+    int asInt(int def = -1) const {
+        if (type != Type::Number || !std::isfinite(nVal)) return def;
+        if (nVal < static_cast<double>(std::numeric_limits<int>::min()) ||
+            nVal > static_cast<double>(std::numeric_limits<int>::max())) {
+            return def;
+        }
+        return static_cast<int>(std::llround(nVal));
+    }
+    bool asUint64(uint64_t& out) const {
+        if (type != Type::Number || !std::isfinite(nVal) || nVal < 0.0) return false;
+        constexpr double kMaxExactDoubleInt = 9007199254740992.0; // 2^53
+        if (nVal > kMaxExactDoubleInt) return false;
+        out = static_cast<uint64_t>(std::llround(nVal));
+        return true;
+    }
     float asFloat(float def = 0.0f) const { return (type == Type::Number) ? static_cast<float>(nVal) : def; }
     std::string asStr(const std::string& def = "") const { return (type == Type::String) ? sVal : def; }
 };
@@ -62,14 +78,25 @@ public:
     }
 
 private:
+    static constexpr int kMaxDepth = 128;
+
+    struct DepthGuard {
+        int& d;
+        explicit DepthGuard(int& depth) : d(depth) { ++d; }
+        ~DepthGuard() { --d; }
+    };
+
     const std::string& s_;
     size_t p_ = 0;
+    int depth_ = 0;
 
     void skipWs() {
         while (p_ < s_.size() && (s_[p_] == ' ' || s_[p_] == '\t' || s_[p_] == '\r' || s_[p_] == '\n')) ++p_;
     }
 
     bool parseValue(JsonVal& out) {
+        if (depth_ >= kMaxDepth) return false;
+        DepthGuard guard(depth_);
         skipWs();
         if (p_ >= s_.size()) return false;
         char c = s_[p_];
@@ -229,24 +256,21 @@ bool readFileBytes(const std::string& path, std::vector<uint8_t>& out) {
     return f.good();
 }
 
-std::string dirNameOf(const std::string& path) {
-    size_t pos = path.find_last_of("/\\");
-    return (pos == std::string::npos) ? "" : path.substr(0, pos + 1);
-}
-
 struct AccessorInfo {
     int bufferView = -1;
-    size_t byteOffset = 0;
+    uint64_t byteOffset = 0;
     int componentType = 0; // 5121=U8, 5123=U16, 5125=U32, 5126=F32
-    size_t count = 0;
+    uint64_t count = 0;
     std::string type;      // "SCALAR", "VEC2", "VEC3", "VEC4"
+    bool valid = true;
 };
 
 struct BufferViewInfo {
     int buffer = -1;
-    size_t byteOffset = 0;
-    size_t byteLength = 0;
-    size_t byteStride = 0;
+    uint64_t byteOffset = 0;
+    uint64_t byteLength = 0;
+    uint64_t byteStride = 0;
+    bool valid = true;
 };
 
 size_t componentSize(int compType) {
@@ -272,7 +296,7 @@ glm::mat4 parseNodeMatrix(const JsonVal& node) {
         glm::mat4 m(1.0f);
         for (int col = 0; col < 4; ++col) {
             for (int row = 0; row < 4; ++row) {
-                m[col][row] = matV->aVal[static_cast<size_t>(col * 4 + row)].asFloat(col == row ? 1.0f : 0.0f);
+                m[col][row] = matV->aVal[static_cast<size_t>(col) * 4u + static_cast<size_t>(row)].asFloat(col == row ? 1.0f : 0.0f);
             }
         }
         return m;
@@ -312,9 +336,25 @@ void computeSmoothNormals(std::vector<MeshVertex>& verts, const std::vector<uint
 std::string jsonEscape(const std::string& s) {
     std::string r;
     r.reserve(s.size() + 4);
-    for (char c : s) {
-        if (c == '"' || c == '\\') r.push_back('\\');
-        r.push_back(c);
+    for (unsigned char c : s) {
+        switch (c) {
+            case '"':  r += "\\\""; break;
+            case '\\': r += "\\\\"; break;
+            case '\b': r += "\\b"; break;
+            case '\f': r += "\\f"; break;
+            case '\n': r += "\\n"; break;
+            case '\r': r += "\\r"; break;
+            case '\t': r += "\\t"; break;
+            default:
+                if (c < 0x20u) {
+                    char buf[8];
+                    std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned int>(c));
+                    r += buf;
+                } else {
+                    r.push_back(static_cast<char>(c));
+                }
+                break;
+        }
     }
     return r;
 }
@@ -349,7 +389,7 @@ bool ModelLoader::load(const VulkanContext& ctx, const std::string& path, Model&
             std::memcpy(&chunkLen, fileBytes.data() + off, 4);
             std::memcpy(&chunkType, fileBytes.data() + off + 4, 4);
             off += 8;
-            if (off + chunkLen > fileBytes.size()) break;
+            if (static_cast<size_t>(chunkLen) > fileBytes.size() - off) break;
             if (chunkType == 0x4E4F534Au) { // "JSON"
                 jsonStr.assign(reinterpret_cast<const char*>(fileBytes.data() + off), chunkLen);
             } else if (chunkType == 0x004E4942u) { // "BIN\0"
@@ -371,7 +411,11 @@ bool ModelLoader::load(const VulkanContext& ctx, const std::string& path, Model&
 
     // 1. Load binary buffers (GLB BIN chunk, embedded data URI base64, or external .bin file)
     std::vector<std::vector<uint8_t>> buffers;
-    std::string baseDir = dirNameOf(path);
+    namespace fs = std::filesystem;
+    fs::path basePath = fs::path(path).parent_path();
+    if (basePath.empty()) basePath = fs::current_path();
+    std::error_code baseEc;
+    fs::path canonicalBase = fs::canonical(basePath, baseEc);
     if (const JsonVal* bufsV = root.get("buffers"); bufsV && bufsV->isArr()) {
         buffers.resize(bufsV->aVal.size());
         for (size_t i = 0; i < bufsV->aVal.size(); ++i) {
@@ -385,7 +429,40 @@ bool ModelLoader::load(const VulkanContext& ctx, const std::string& path, Model&
                     buffers[i] = decodeBase64(uriV->sVal.substr(comma + 1));
                 }
             } else {
-                readFileBytes(baseDir + uriV->sVal, buffers[i]);
+                fs::path relPath(uriV->sVal);
+                if (relPath.is_absolute() || relPath.has_root_name() || relPath.has_root_directory()) {
+                    RFE_LOG("ModelLoader", "Rejected absolute external buffer URI: %s", uriV->sVal.c_str());
+                    return false;
+                }
+                for (const auto& part : relPath) {
+                    if (part == "..") {
+                        RFE_LOG("ModelLoader", "Rejected path traversal in external buffer URI: %s", uriV->sVal.c_str());
+                        return false;
+                    }
+                }
+                std::error_code ec;
+                fs::path resolved = fs::canonical(canonicalBase / relPath, ec);
+                if (ec || baseEc) {
+                    RFE_LOG("ModelLoader", "Failed to resolve external buffer URI: %s", uriV->sVal.c_str());
+                    return false;
+                }
+                auto baseIt = canonicalBase.begin();
+                auto resIt = resolved.begin();
+                bool withinBase = true;
+                for (; baseIt != canonicalBase.end(); ++baseIt, ++resIt) {
+                    if (resIt == resolved.end() || *baseIt != *resIt) {
+                        withinBase = false;
+                        break;
+                    }
+                }
+                if (!withinBase) {
+                    RFE_LOG("ModelLoader", "Rejected external buffer URI escaping base directory: %s", uriV->sVal.c_str());
+                    return false;
+                }
+                if (!readFileBytes(resolved.string(), buffers[i])) {
+                    RFE_LOG("ModelLoader", "Failed to read external buffer file: %s", resolved.string().c_str());
+                    return false;
+                }
             }
         }
     }
@@ -397,9 +474,9 @@ bool ModelLoader::load(const VulkanContext& ctx, const std::string& path, Model&
         for (const auto& bv : bvsV->aVal) {
             BufferViewInfo info{};
             if (auto* v = bv.get("buffer")) info.buffer = v->asInt(-1);
-            if (auto* v = bv.get("byteOffset")) info.byteOffset = static_cast<size_t>(std::max(0, v->asInt(0)));
-            if (auto* v = bv.get("byteLength")) info.byteLength = static_cast<size_t>(std::max(0, v->asInt(0)));
-            if (auto* v = bv.get("byteStride")) info.byteStride = static_cast<size_t>(std::max(0, v->asInt(0)));
+            if (auto* v = bv.get("byteOffset")) { if (!v->asUint64(info.byteOffset)) info.valid = false; }
+            if (auto* v = bv.get("byteLength")) { if (!v->asUint64(info.byteLength)) info.valid = false; } else { info.valid = false; }
+            if (auto* v = bv.get("byteStride")) { if (!v->asUint64(info.byteStride)) info.valid = false; }
             views.push_back(info);
         }
     }
@@ -410,9 +487,9 @@ bool ModelLoader::load(const VulkanContext& ctx, const std::string& path, Model&
         for (const auto& ac : accsV->aVal) {
             AccessorInfo info{};
             if (auto* v = ac.get("bufferView")) info.bufferView = v->asInt(-1);
-            if (auto* v = ac.get("byteOffset")) info.byteOffset = static_cast<size_t>(std::max(0, v->asInt(0)));
+            if (auto* v = ac.get("byteOffset")) { if (!v->asUint64(info.byteOffset)) info.valid = false; }
             if (auto* v = ac.get("componentType")) info.componentType = v->asInt(0);
-            if (auto* v = ac.get("count")) info.count = static_cast<size_t>(std::max(0, v->asInt(0)));
+            if (auto* v = ac.get("count")) { if (!v->asUint64(info.count)) info.valid = false; } else { info.valid = false; }
             if (auto* v = ac.get("type")) info.type = v->asStr();
             accessors.push_back(info);
         }
@@ -421,16 +498,33 @@ bool ModelLoader::load(const VulkanContext& ctx, const std::string& path, Model&
     auto readAccessorPtr = [&](int accIdx, const uint8_t*& outPtr, size_t& outStride, AccessorInfo& outInfo) -> bool {
         if (accIdx < 0 || static_cast<size_t>(accIdx) >= accessors.size()) return false;
         outInfo = accessors[static_cast<size_t>(accIdx)];
+        if (!outInfo.valid || outInfo.count == 0) return false;
         if (outInfo.bufferView < 0 || static_cast<size_t>(outInfo.bufferView) >= views.size()) return false;
         const auto& bv = views[static_cast<size_t>(outInfo.bufferView)];
+        if (!bv.valid) return false;
         if (bv.buffer < 0 || static_cast<size_t>(bv.buffer) >= buffers.size()) return false;
         const auto& buf = buffers[static_cast<size_t>(bv.buffer)];
-        size_t elemSize = componentSize(outInfo.componentType) * numComponents(outInfo.type);
+        const uint64_t bufSize = static_cast<uint64_t>(buf.size());
+        if (bv.byteOffset > bufSize || bv.byteLength > bufSize - bv.byteOffset) return false;
+
+        const uint64_t elemSize = static_cast<uint64_t>(componentSize(outInfo.componentType)) *
+                                  static_cast<uint64_t>(numComponents(outInfo.type));
         if (elemSize == 0) return false;
-        outStride = (bv.byteStride > 0) ? bv.byteStride : elemSize;
-        size_t startOff = bv.byteOffset + outInfo.byteOffset;
-        if (outInfo.count == 0 || startOff + (outInfo.count - 1) * outStride + elemSize > buf.size()) return false;
-        outPtr = buf.data() + startOff;
+        if (bv.byteStride != 0 && bv.byteStride < elemSize) return false;
+        const uint64_t stride = (bv.byteStride > 0) ? bv.byteStride : elemSize;
+
+        if (outInfo.byteOffset > bv.byteLength) return false;
+        const uint64_t availInView = bv.byteLength - outInfo.byteOffset;
+        if (elemSize > availInView) return false;
+        const uint64_t maxSpan = availInView - elemSize;
+        if (outInfo.count - 1ULL > maxSpan / stride) return false;
+
+        const uint64_t startOff = bv.byteOffset + outInfo.byteOffset;
+        if (startOff > static_cast<uint64_t>(std::numeric_limits<size_t>::max()) ||
+            stride > static_cast<uint64_t>(std::numeric_limits<size_t>::max())) return false;
+
+        outStride = static_cast<size_t>(stride);
+        outPtr = buf.data() + static_cast<size_t>(startOff);
         return true;
     };
 
@@ -471,8 +565,13 @@ bool ModelLoader::load(const VulkanContext& ctx, const std::string& path, Model&
 
     const JsonVal* nodesV = root.get("nodes");
     if (nodesV && nodesV->isArr() && !nodesV->aVal.empty()) {
-        auto visitNode = [&](auto& self, int nodeIdx, const glm::mat4& parentM) -> void {
+        constexpr int kMaxNodeDepth = 128;
+        std::vector<int> activePath;
+        auto visitNode = [&](auto& self, int nodeIdx, const glm::mat4& parentM, int depth) -> void {
+            if (depth >= kMaxNodeDepth) return;
             if (nodeIdx < 0 || static_cast<size_t>(nodeIdx) >= nodesV->aVal.size()) return;
+            if (std::find(activePath.begin(), activePath.end(), nodeIdx) != activePath.end()) return;
+            activePath.push_back(nodeIdx);
             const JsonVal& nd = nodesV->aVal[static_cast<size_t>(nodeIdx)];
             glm::mat4 worldM = parentM * parseNodeMatrix(nd);
             if (auto* mIdxV = nd.get("mesh")) {
@@ -482,8 +581,9 @@ bool ModelLoader::load(const VulkanContext& ctx, const std::string& path, Model&
                 }
             }
             if (const JsonVal* chV = nd.get("children"); chV && chV->isArr()) {
-                for (const auto& c : chV->aVal) self(self, c.asInt(-1), worldM);
+                for (const auto& c : chV->aVal) self(self, c.asInt(-1), worldM, depth + 1);
             }
+            activePath.pop_back();
         };
 
         bool visitedScene = false;
@@ -491,12 +591,27 @@ bool ModelLoader::load(const VulkanContext& ctx, const std::string& path, Model&
             int defScene = 0;
             if (auto* sV = root.get("scene")) defScene = std::clamp(sV->asInt(0), 0, static_cast<int>(scenesV->aVal.size()) - 1);
             if (const JsonVal* rootNodes = scenesV->aVal[static_cast<size_t>(defScene)].get("nodes"); rootNodes && rootNodes->isArr()) {
-                for (const auto& rn : rootNodes->aVal) visitNode(visitNode, rn.asInt(-1), glm::mat4(1.0f));
+                for (const auto& rn : rootNodes->aVal) visitNode(visitNode, rn.asInt(-1), glm::mat4(1.0f), 0);
                 visitedScene = true;
             }
         }
         if (!visitedScene) {
-            for (size_t ni = 0; ni < nodesV->aVal.size(); ++ni) visitNode(visitNode, static_cast<int>(ni), glm::mat4(1.0f));
+            std::vector<uint8_t> isChild(nodesV->aVal.size(), 0);
+            for (const auto& nd : nodesV->aVal) {
+                if (const JsonVal* chV = nd.get("children"); chV && chV->isArr()) {
+                    for (const auto& c : chV->aVal) {
+                        int ci = c.asInt(-1);
+                        if (ci >= 0 && static_cast<size_t>(ci) < isChild.size()) {
+                            isChild[static_cast<size_t>(ci)] = 1;
+                        }
+                    }
+                }
+            }
+            for (size_t ni = 0; ni < nodesV->aVal.size(); ++ni) {
+                if (!isChild[ni]) {
+                    visitNode(visitNode, static_cast<int>(ni), glm::mat4(1.0f), 0);
+                }
+            }
         }
     }
     if (instances.empty()) {
@@ -526,8 +641,9 @@ bool ModelLoader::load(const VulkanContext& ctx, const std::string& path, Model&
                 continue;
             }
 
-            std::vector<MeshVertex> verts(posInfo.count);
-            for (size_t i = 0; i < posInfo.count; ++i) {
+            const size_t vertCount = static_cast<size_t>(posInfo.count);
+            std::vector<MeshVertex> verts(vertCount);
+            for (size_t i = 0; i < vertCount; ++i) {
                 glm::vec3 p{};
                 std::memcpy(&p, posPtr + i * posStride, sizeof(glm::vec3));
                 glm::vec3 wp = glm::vec3(inst.transform * glm::vec4(p, 1.0f));
@@ -543,8 +659,9 @@ bool ModelLoader::load(const VulkanContext& ctx, const std::string& path, Model&
                 const uint8_t* nPtr = nullptr;
                 size_t nStride = 0;
                 AccessorInfo nInfo{};
-                if (readAccessorPtr(normAccV->asInt(-1), nPtr, nStride, nInfo) && nInfo.componentType == 5126 && nInfo.count == posInfo.count) {
-                    for (size_t i = 0; i < posInfo.count; ++i) {
+                if (readAccessorPtr(normAccV->asInt(-1), nPtr, nStride, nInfo) &&
+                    nInfo.componentType == 5126 && nInfo.type == "VEC3" && nInfo.count == posInfo.count) {
+                    for (size_t i = 0; i < vertCount; ++i) {
                         glm::vec3 n{};
                         std::memcpy(&n, nPtr + i * nStride, sizeof(glm::vec3));
                         glm::vec3 wn = normMat * n;
@@ -559,28 +676,41 @@ bool ModelLoader::load(const VulkanContext& ctx, const std::string& path, Model&
                 const uint8_t* uPtr = nullptr;
                 size_t uStride = 0;
                 AccessorInfo uInfo{};
-                if (readAccessorPtr(uvAccV->asInt(-1), uPtr, uStride, uInfo) && uInfo.componentType == 5126 && uInfo.count == posInfo.count) {
-                    for (size_t i = 0; i < posInfo.count; ++i) {
+                if (readAccessorPtr(uvAccV->asInt(-1), uPtr, uStride, uInfo) &&
+                    uInfo.componentType == 5126 && uInfo.type == "VEC2" && uInfo.count == posInfo.count) {
+                    for (size_t i = 0; i < vertCount; ++i) {
                         std::memcpy(&verts[i].uv, uPtr + i * uStride, sizeof(glm::vec2));
                     }
                 }
             }
 
             std::vector<uint32_t> indices;
+            bool indicesValid = true;
             if (const JsonVal* idxAccV = prim.get("indices")) {
                 const uint8_t* iPtr = nullptr;
                 size_t iStride = 0;
                 AccessorInfo iInfo{};
-                if (readAccessorPtr(idxAccV->asInt(-1), iPtr, iStride, iInfo)) {
-                    indices.resize(iInfo.count);
-                    for (size_t i = 0; i < iInfo.count; ++i) {
+                if (readAccessorPtr(idxAccV->asInt(-1), iPtr, iStride, iInfo) &&
+                    iInfo.type == "SCALAR" &&
+                    (iInfo.componentType == 5121 || iInfo.componentType == 5123 || iInfo.componentType == 5125)) {
+                    indices.resize(static_cast<size_t>(iInfo.count));
+                    for (size_t i = 0; i < static_cast<size_t>(iInfo.count); ++i) {
                         const uint8_t* p = iPtr + i * iStride;
-                        if (iInfo.componentType == 5121) { indices[i] = *p; }
-                        else if (iInfo.componentType == 5123) { uint16_t v = 0; std::memcpy(&v, p, 2); indices[i] = v; }
-                        else if (iInfo.componentType == 5125) { uint32_t v = 0; std::memcpy(&v, p, 4); indices[i] = v; }
+                        uint32_t idxVal = 0;
+                        if (iInfo.componentType == 5121) { idxVal = *p; }
+                        else if (iInfo.componentType == 5123) { uint16_t v = 0; std::memcpy(&v, p, 2); idxVal = v; }
+                        else { uint32_t v = 0; std::memcpy(&v, p, 4); idxVal = v; }
+                        if (idxVal >= verts.size()) {
+                            indicesValid = false;
+                            break;
+                        }
+                        indices[i] = idxVal;
                     }
+                } else {
+                    indicesValid = false;
                 }
             }
+            if (!indicesValid) continue;
             if (indices.empty()) {
                 indices.resize(verts.size());
                 for (size_t i = 0; i < verts.size(); ++i) indices[i] = static_cast<uint32_t>(i);
@@ -635,6 +765,7 @@ bool ModelLoader::saveGlb(const std::string& path, const std::vector<RawPrimitiv
 
     std::ostringstream bvJson, accJson, matJson, primJson;
     int bvIdx = 0, accIdx = 0;
+    size_t emittedCount = 0;
 
     for (size_t pi = 0; pi < primitives.size(); ++pi) {
         const auto& pr = primitives[pi];
@@ -673,15 +804,17 @@ bool ModelLoader::saveGlb(const std::string& path, const std::vector<RawPrimitiv
                 << "{\"bufferView\":" << uvBv  << ",\"componentType\":5126,\"count\":" << uvs.size() << ",\"type\":\"VEC2\"},"
                 << "{\"bufferView\":" << idxBv << ",\"componentType\":5125,\"count\":" << pr.indices.size() << ",\"type\":\"SCALAR\"}";
 
-        if (pi > 0) { matJson << ","; primJson << ","; }
+        if (emittedCount > 0) { matJson << ","; primJson << ","; }
         const auto& m = pr.material;
         matJson << "{\"name\":\"" << jsonEscape(m.name) << "\",\"pbrMetallicRoughness\":{\"baseColorFactor\":["
                 << m.baseColor.r << "," << m.baseColor.g << "," << m.baseColor.b << "," << m.baseColor.a
                 << "],\"metallicFactor\":" << m.metallic << ",\"roughnessFactor\":" << m.roughness
                 << "},\"emissiveFactor\":[" << m.emissive.r << "," << m.emissive.g << "," << m.emissive.b << "]}";
         primJson << "{\"attributes\":{\"POSITION\":" << posAcc << ",\"NORMAL\":" << nrmAcc
-                 << ",\"TEXCOORD_0\":" << uvAcc << "},\"indices\":" << idxAcc << ",\"material\":" << pi << "}";
+                 << ",\"TEXCOORD_0\":" << uvAcc << "},\"indices\":" << idxAcc << ",\"material\":" << emittedCount << "}";
+        ++emittedCount;
     }
+    if (emittedCount == 0) return false;
     while (bin.size() % 4 != 0) bin.push_back(0);
 
     std::ostringstream json;

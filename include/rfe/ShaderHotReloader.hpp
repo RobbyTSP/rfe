@@ -82,12 +82,15 @@ private:
         std::filesystem::file_time_type lastWrite{};
         bool hasTimestamp = false;
         bool compiling = false;
+        bool pendingRecompile = false;
         ReloadCallback onReload;
     };
 
     void triggerCompile(size_t progIndex);
-    bool runSlangc(const std::string& srcPath, const std::string& entryPoint,
-                   const std::string& outSpvPath, std::string& outDiag) const;
+    static bool runSlangc(const std::string& slangcPath,
+                          const std::vector<std::string>& includeDirs,
+                          const std::string& srcPath, const std::string& entryPoint,
+                          const std::string& outSpvPath, std::string& outDiag);
 
     AssetStreamer* streamer_ = nullptr;
     std::string slangcPath_ = "slangc";

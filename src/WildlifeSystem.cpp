@@ -89,7 +89,7 @@ void WildlifeSystem::init(const Terrain& terrain) {
             float bz = th.center.z + std::sin(b.orbitAngle) * b.orbitRadius;
             float by = terrain.sampleMeshHeight(bx, bz) + b.targetAgl;
             b.pos = {bx, by, bz};
-            b.yaw = b.orbitAngle + (b.orbitDir > 0.0f ? 1.570796f : -1.570796f);
+            b.yaw = std::atan2(-b.orbitDir * std::sin(b.orbitAngle), b.orbitDir * std::cos(b.orbitAngle));
 
             // Sheltered rocky cliffside roost position nearby
             float rx = th.center.x + std::cos(b.orbitAngle + 0.8f) * (th.radius * 0.72f);
@@ -121,7 +121,7 @@ void WildlifeSystem::init(const Terrain& terrain) {
         float vz = th.center.z + std::sin(v.orbitAngle) * v.orbitRadius;
         float vy = terrain.sampleMeshHeight(vx, vz) + v.targetAgl;
         v.pos = {vx, vy, vz};
-        v.yaw = v.orbitAngle + (v.orbitDir > 0.0f ? 1.570796f : -1.570796f);
+        v.yaw = std::atan2(-v.orbitDir * std::sin(v.orbitAngle), v.orbitDir * std::cos(v.orbitAngle));
 
         float rx = th.center.x + std::cos(v.orbitAngle + 1.4f) * (th.radius * 0.85f);
         float rz = th.center.z + std::sin(v.orbitAngle + 1.4f) * (th.radius * 0.85f);
@@ -232,7 +232,7 @@ void WildlifeSystem::update(float dt, const Terrain& terrain, const WeatherState
         }
         // Compute centripetal bank roll from lateral acceleration
         glm::vec3 accel = (b.vel - prevVel) / std::max(0.002f, dt);
-        glm::vec3 rightVec(std::cos(b.yaw), 0.0f, -std::sin(b.yaw));
+        glm::vec3 rightVec(-std::cos(b.yaw), 0.0f, std::sin(b.yaw));
         float latAccel = glm::dot(accel, rightVec);
         float baseBank = b.orbitDir * (isVulture ? 0.34f : 0.28f);
         float targetRoll = std::clamp(baseBank + latAccel * 0.045f, -0.78f, 0.78f);

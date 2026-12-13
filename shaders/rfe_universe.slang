@@ -268,7 +268,7 @@ float4 renderProceduralPlanet(int idx, float3 rayDir, float3 pDir, float3 sunDir
 
             float fineRinglets = 0.72 + 0.28 * sin(ringR * 95.0) * cos(ringR * 37.0);
             float bRingBoost = smoothstep(1.50, 1.54, ringR) * (1.0 - smoothstep(1.94, 1.97, ringR));
-            float cRingAlpha = smoothstep(1.23, 1.30, ringR) * 0.28;
+            float cRingAlpha = smoothstep(1.23, 1.30, ringR) * (1.0 - smoothstep(1.50, 1.54, ringR)) * 0.28;
             float aRingAlpha = smoothstep(2.01, 2.05, ringR) * (1.0 - smoothstep(2.24, 2.28, ringR)) * 0.74;
             float ringAlpha = max(cRingAlpha, max(bRingBoost * 0.94, max(aRingAlpha, fRing))) * cassini * encke;
 
@@ -376,7 +376,7 @@ public float3 rfeEvalUniverse(
         float pLen2 = dot(planetDirs[p].xyz, planetDirs[p].xyz);
         if (pLen2 < 1e-8) continue;
         float3 pDir = planetDirs[p].xyz * rsqrt(pLen2);
-        float ang = acos(clamp(dot(rayDir, pDir), -1.0, 1.0));
+        float ang = 2.0 * asin(clamp(0.5 * length(rayDir - pDir), 0.0, 1.0));
         float pxP = ang / max(pxSize, 1e-6);
         float halo = exp(-pxP * pxP * 0.6) * 1.4 * planetDirs[p].w;
         col += planetColors[p].rgb * halo * max(starVisibility, 0.15);

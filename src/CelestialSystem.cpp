@@ -115,7 +115,7 @@ CelestialState CelestialSystem::compute(double localSolarHour, double latDeg, do
     float moonVis = std::clamp((static_cast<float>(s.moonDir.y) + 0.05f) / 0.20f, 0.0f, 1.0f);
     s.moonColor = glm::vec3(0.22f, 0.30f, 0.46f) * moonVis;
 
-    if (sunElev > -0.02f) {
+    if (sunElev > -0.04f) {
         s.activeLightDir = s.sunDir;
         s.activeLightColor = s.sunColor;
     } else {

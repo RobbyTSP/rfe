@@ -29,6 +29,7 @@ const char* kFontCandidates[] = {
 } // namespace
 
 bool HudRenderer::init(const VulkanContext& ctx, const Texture2D& minimapTex, const std::string& shaderDir) {
+    destroy(ctx);
     std::vector<uint8_t> ttfData;
     for (const char* path : kFontCandidates) {
         std::ifstream f(path, std::ios::binary | std::ios::ate);
@@ -115,7 +116,10 @@ bool HudRenderer::init(const VulkanContext& ctx, const Texture2D& minimapTex, co
         penX += cellW + 2;
     }
 
-    if (!ctx.createTexture2D(kAtlasW, kAtlasH, atlas.data(), fontAtlas_)) return false;
+    if (!ctx.createTexture2D(kAtlasW, kAtlasH, atlas.data(), fontAtlas_)) {
+        destroy(ctx);
+        return false;
+    }
 
     // Unit quad VBO (vertices 0..5) + 95 ASCII glyph quads (vertices 6..)
     std::vector<float> verts = {
@@ -138,7 +142,10 @@ bool HudRenderer::init(const VulkanContext& ctx, const Texture2D& minimapTex, co
         };
         verts.insert(verts.end(), std::begin(gVerts), std::end(gVerts));
     }
-    ctx.uploadDeviceBuffer(verts.data(), verts.size() * sizeof(float), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, quadVbo_);
+    if (!ctx.uploadDeviceBuffer(verts.data(), verts.size() * sizeof(float), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, quadVbo_)) {
+        destroy(ctx);
+        return false;
+    }
 
     // Descriptor set layout (1 combined image sampler)
     VkDescriptorSetLayoutBinding b{};
@@ -149,15 +156,20 @@ bool HudRenderer::init(const VulkanContext& ctx, const Texture2D& minimapTex, co
     VkDescriptorSetLayoutCreateInfo dslci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     dslci.bindingCount = 1;
     dslci.pBindings = &b;
-    vkCreateDescriptorSetLayout(ctx.device(), &dslci, nullptr, &descLayout_);
+    if (vkCreateDescriptorSetLayout(ctx.device(), &dslci, nullptr, &descLayout_) != VK_SUCCESS) {
+        destroy(ctx);
+        return false;
+    }
 
-    auto allocSet = [&](const Texture2D& tex) {
+    auto allocSet = [&](const Texture2D& tex) -> VkDescriptorSet {
         VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         ai.descriptorPool = ctx.descriptorPool();
         ai.descriptorSetCount = 1;
         ai.pSetLayouts = &descLayout_;
         VkDescriptorSet set = VK_NULL_HANDLE;
-        vkAllocateDescriptorSets(ctx.device(), &ai, &set);
+        if (vkAllocateDescriptorSets(ctx.device(), &ai, &set) != VK_SUCCESS) {
+            return VK_NULL_HANDLE;
+        }
 
         VkDescriptorImageInfo ii{tex.sampler, tex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
@@ -172,6 +184,10 @@ bool HudRenderer::init(const VulkanContext& ctx, const Texture2D& minimapTex, co
 
     fontDescSet_ = allocSet(fontAtlas_);
     minimapDescSet_ = allocSet(minimapTex);
+    if (!fontDescSet_ || !minimapDescSet_) {
+        destroy(ctx);
+        return false;
+    }
 
     // Pipeline layout
     VkPushConstantRange pcr{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(HudPushConst)};
@@ -180,13 +196,17 @@ bool HudRenderer::init(const VulkanContext& ctx, const Texture2D& minimapTex, co
     plci.pSetLayouts = &descLayout_;
     plci.pushConstantRangeCount = 1;
     plci.pPushConstantRanges = &pcr;
-    if (vkCreatePipelineLayout(ctx.device(), &plci, nullptr, &pipeLayout_) != VK_SUCCESS) return false;
+    if (vkCreatePipelineLayout(ctx.device(), &plci, nullptr, &pipeLayout_) != VK_SUCCESS) {
+        destroy(ctx);
+        return false;
+    }
 
     VkShaderModule vs = ctx.loadShaderModule(shaderDir + "/hud_vert.spv");
     VkShaderModule fs = ctx.loadShaderModule(shaderDir + "/hud_frag.spv");
     if (!vs || !fs) {
         if (vs) vkDestroyShaderModule(ctx.device(), vs, nullptr);
         if (fs) vkDestroyShaderModule(ctx.device(), fs, nullptr);
+        destroy(ctx);
         return false;
     }
 
@@ -266,7 +286,11 @@ bool HudRenderer::init(const VulkanContext& ctx, const Texture2D& minimapTex, co
     VkResult res = vkCreateGraphicsPipelines(ctx.device(), VK_NULL_HANDLE, 1, &gpci, nullptr, &pipeline_);
     vkDestroyShaderModule(ctx.device(), vs, nullptr);
     vkDestroyShaderModule(ctx.device(), fs, nullptr);
-    return res == VK_SUCCESS;
+    if (res != VK_SUCCESS) {
+        destroy(ctx);
+        return false;
+    }
+    return true;
 }
 
 void HudRenderer::updateMinimapTexture(const VulkanContext& ctx, const Texture2D& minimapTex) {

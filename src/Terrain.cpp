@@ -84,6 +84,11 @@ void Terrain::destroy(const VulkanContext& ctx) {
     chunks_.clear();
     ctx.destroyTexture2D(minimapTex_);
     ctx.destroyTexture2D(heightmapTex_);
+    heights_.clear();
+    meshGridHeights_.clear();
+    meshGridDim_ = 0;
+    width_ = 0;
+    height_ = 0;
 }
 
 bool Terrain::loadFromTerrarium(const VulkanContext& ctx, const std::string& pngPath) {
@@ -95,13 +100,15 @@ bool Terrain::loadFromTerrarium(const VulkanContext& ctx, const std::string& png
     refLat_ = kEverestLat;
     refLon_ = kEverestLon;
     useWebMercatorTiles_ = true;
-    int channels = 0;
-    unsigned char* data = stbi_load(pngPath.c_str(), &width_, &height_, &channels, 3);
-    if (!data || width_ < 4 || height_ < 4) {
+    int w = 0, h = 0, channels = 0;
+    unsigned char* data = stbi_load(pngPath.c_str(), &w, &h, &channels, 3);
+    if (!data || w < 4 || h < 4) {
         if (data) stbi_image_free(data);
         std::cerr << "[RFE Terrain] Failed to load (or DEM < 4x4): " << pngPath << "\n";
         return false;
     }
+    width_ = w;
+    height_ = h;
 
     const double cosLat = std::cos(kEverestLat * kPi / 180.0);
     const double nTiles = static_cast<double>(1 << kTileZ);
@@ -139,10 +146,11 @@ bool Terrain::loadFromTerrarium(const VulkanContext& ctx, const std::string& png
     initLandmarks();
     initKhumbuCrevasses();
     initGlacialLakes();
-    buildChunks(ctx);
-    buildCdlodResources(ctx);
-    buildMinimapTexture(ctx);
-    buildHeightmapTexture(ctx);
+    if (!buildChunks(ctx) || !buildCdlodResources(ctx) ||
+        !buildMinimapTexture(ctx) || !buildHeightmapTexture(ctx)) {
+        destroy(ctx);
+        return false;
+    }
     return true;
 }
 
@@ -284,10 +292,11 @@ bool Terrain::loadMountain(const VulkanContext& ctx, MountainId id, const std::s
             mountainDisplayName(id), (worldSize_ * worldSize_) / 1e6f, minElev_, maxElev_);
 
     initMountainFeatures(id);
-    buildChunks(ctx);
-    buildCdlodResources(ctx);
-    buildMinimapTexture(ctx);
-    buildHeightmapTexture(ctx);
+    if (!buildChunks(ctx) || !buildCdlodResources(ctx) ||
+        !buildMinimapTexture(ctx) || !buildHeightmapTexture(ctx)) {
+        destroy(ctx);
+        return false;
+    }
     return true;
 }
 
@@ -400,7 +409,10 @@ inline float catmullRom(float p0, float p1, float p2, float p3, float t) {
 }
 
 float Terrain::sampleDemHeight(float x, float z) const {
-    if (!std::isfinite(x) || !std::isfinite(z) || heights_.empty()) return 5364.0f;
+    if (!std::isfinite(x) || !std::isfinite(z) || width_ < 4 || height_ < 4 ||
+        heights_.size() < static_cast<size_t>(width_) * static_cast<size_t>(height_)) {
+        return 5364.0f;
+    }
     float px = std::clamp(originPx_ + x / metersPerPixel_, 1.0f, static_cast<float>(width_ - 3));
     float py = std::clamp(originPy_ + z / metersPerPixel_, 1.0f, static_cast<float>(height_ - 3));
     int x1 = static_cast<int>(px);
@@ -476,6 +488,7 @@ bool Terrain::isOnGlacialLake(float x, float z) const {
 }
 
 float Terrain::sampleHeight(float x, float z) const {
+    if (!std::isfinite(x) || !std::isfinite(z)) return 5364.0f;
     float demH = sampleDemHeight(x, z);
     float baseH = demH + microDetail(x, z, demH) - evalCrevasseCarve(x, z);
     return evalGlacialLakeHeight(x, z, baseH);
@@ -541,7 +554,7 @@ glm::vec2 Terrain::worldToNormalizedUV(float x, float z) const {
     return glm::vec2(px / static_cast<float>(width_), py / static_cast<float>(height_));
 }
 
-void Terrain::buildChunks(const VulkanContext& ctx) {
+bool Terrain::buildChunks(const VulkanContext& ctx) {
     constexpr int kChunks = 8;
     constexpr int kStep = 192; // Subdivided 1536x1536 mesh (~22.5m vertex spacing) for sharp 3D ridges
 
@@ -605,16 +618,22 @@ void Terrain::buildChunks(const VulkanContext& ctx) {
             chunk.maxBound = mx + glm::vec3(0.0f, 10.0f, 0.0f);
             chunk.indexCount = static_cast<uint32_t>(indices.size());
 
-            ctx.uploadDeviceBuffer(verts.data(), verts.size() * sizeof(Vertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, chunk.vbo);
-            ctx.uploadDeviceBuffer(indices.data(), indices.size() * sizeof(uint32_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT, chunk.ebo);
+            if (!ctx.uploadDeviceBuffer(verts.data(), verts.size() * sizeof(Vertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, chunk.vbo) ||
+                !ctx.uploadDeviceBuffer(indices.data(), indices.size() * sizeof(uint32_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT, chunk.ebo)) {
+                ctx.destroyBuffer(chunk.vbo);
+                ctx.destroyBuffer(chunk.ebo);
+                return false;
+            }
             chunks_.push_back(chunk);
         }
     }
+    return true;
 }
 
-void Terrain::buildMinimapTexture(const VulkanContext& ctx) {
+bool Terrain::buildMinimapTexture(const VulkanContext& ctx) {
     constexpr int M = 512;
     std::vector<unsigned char> rgba(M * M * 4);
+    const float span = std::max(1.0f, maxElev_ - minElev_);
     for (int y = 0; y < M; ++y) {
         int sy = (y * height_) / M;
         for (int x = 0; x < M; ++x) {
@@ -624,7 +643,7 @@ void Terrain::buildMinimapTexture(const VulkanContext& ctx) {
             float hD = heights_[static_cast<size_t>(std::min(sy + 1, height_ - 1)) * width_ + sx];
             float shade = std::clamp(0.65f + (h - hR) * 0.015f + (h - hD) * 0.015f, 0.25f, 1.25f);
 
-            float t = std::clamp((h - 4000.0f) / 4800.0f, 0.0f, 1.0f);
+            float t = std::clamp((h - minElev_) / span, 0.0f, 1.0f);
             glm::vec3 col;
             if (t < 0.35f) {
                 col = glm::mix(glm::vec3(48, 56, 62), glm::vec3(96, 102, 110), t / 0.35f);
@@ -633,7 +652,9 @@ void Terrain::buildMinimapTexture(const VulkanContext& ctx) {
             } else {
                 col = glm::mix(glm::vec3(175, 195, 215), glm::vec3(245, 250, 255), (t - 0.65f) / 0.35f);
             }
-            if (std::fmod(h, 250.0f) < 16.0f) col *= 0.72f;
+            float rem = std::fmod(h, 250.0f);
+            if (rem < 0.0f) rem += 250.0f;
+            if (rem < 16.0f) col *= 0.72f;
             col = glm::clamp(col * shade, glm::vec3(0.0f), glm::vec3(255.0f));
 
             size_t idx = (static_cast<size_t>(y) * M + x) * 4;
@@ -643,17 +664,17 @@ void Terrain::buildMinimapTexture(const VulkanContext& ctx) {
             rgba[idx + 3] = 230;
         }
     }
-    ctx.createTexture2D(M, M, rgba.data(), minimapTex_);
+    return ctx.createTexture2D(M, M, rgba.data(), minimapTex_);
 }
 
-void Terrain::buildHeightmapTexture(const VulkanContext& ctx) {
+bool Terrain::buildHeightmapTexture(const VulkanContext& ctx) {
     std::vector<uint16_t> r16(static_cast<size_t>(width_) * height_);
     float span = std::max(1.0f, maxElev_ - minElev_);
     for (size_t i = 0; i < heights_.size(); ++i) {
         float t = std::clamp((heights_[i] - minElev_) / span, 0.0f, 1.0f);
-        r16[i] = static_cast<uint16_t>(t * 65535.0f + 0.5f);
+        r16[i] = static_cast<uint16_t>(std::lround(t * 65535.0f));
     }
-    ctx.createTexture2D_R16(static_cast<uint32_t>(width_), static_cast<uint32_t>(height_), r16.data(), heightmapTex_);
+    return ctx.createTexture2D_R16(static_cast<uint32_t>(width_), static_cast<uint32_t>(height_), r16.data(), heightmapTex_);
 }
 
 void Terrain::initLandmarks() {
@@ -761,6 +782,7 @@ void Terrain::initGlacialLakes() {
 void Terrain::draw(VkCommandBuffer cmd, const glm::mat4& viewProj) const {
     VkDeviceSize offset = 0;
     for (const auto& c : chunks_) {
+        if (c.vbo.handle == VK_NULL_HANDLE || c.ebo.handle == VK_NULL_HANDLE) continue;
         if (!aabbInFrustum(viewProj, c.minBound, c.maxBound)) continue;
         vkCmdBindVertexBuffers(cmd, 0, 1, &c.vbo.handle, &offset);
         vkCmdBindIndexBuffer(cmd, c.ebo.handle, 0, VK_INDEX_TYPE_UINT32);
@@ -768,7 +790,7 @@ void Terrain::draw(VkCommandBuffer cmd, const glm::mat4& viewProj) const {
     }
 }
 
-void Terrain::buildCdlodResources(const VulkanContext& ctx) {
+bool Terrain::buildCdlodResources(const VulkanContext& ctx) {
     struct Vertex {
         glm::vec3 pos;
         glm::vec3 normal;
@@ -798,8 +820,10 @@ void Terrain::buildCdlodResources(const VulkanContext& ctx) {
         }
     }
     cdlodIndexCount_ = static_cast<uint32_t>(indices.size());
-    ctx.uploadDeviceBuffer(verts.data(), verts.size() * sizeof(Vertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, cdlodVbo_);
-    ctx.uploadDeviceBuffer(indices.data(), indices.size() * sizeof(uint32_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT, cdlodEbo_);
+    if (!ctx.uploadDeviceBuffer(verts.data(), verts.size() * sizeof(Vertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, cdlodVbo_) ||
+        !ctx.uploadDeviceBuffer(indices.data(), indices.size() * sizeof(uint32_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT, cdlodEbo_)) {
+        return false;
+    }
 
     // Build bottom-up min/max Y quadtree for frustum culling (levels 0..kCdlodBoundsMaxLevel)
     int totalNodes = cdlodLevelOffset(kCdlodBoundsMaxLevel + 1);
@@ -825,7 +849,7 @@ void Terrain::buildCdlodResources(const VulkanContext& ctx) {
                     mxY = std::max(mxY, h);
                 }
             }
-            size_t idx = static_cast<size_t>(leafOff + iz * leafDim + ix);
+            size_t idx = static_cast<size_t>(leafOff) + static_cast<size_t>(iz) * static_cast<size_t>(leafDim) + static_cast<size_t>(ix);
             cdlodMinY_[idx] = mnY - 42.0f;
             cdlodMaxY_[idx] = mxY + 24.0f;
         }
@@ -840,12 +864,12 @@ void Terrain::buildCdlodResources(const VulkanContext& ctx) {
                 float mnY = 1e9f, mxY = -1e9f;
                 for (int cz = 0; cz < 2; ++cz) {
                     for (int cx = 0; cx < 2; ++cx) {
-                        size_t cIdx = static_cast<size_t>(cOff + (iz * 2 + cz) * cDim + (ix * 2 + cx));
+                        size_t cIdx = static_cast<size_t>(cOff) + static_cast<size_t>(iz * 2 + cz) * static_cast<size_t>(cDim) + static_cast<size_t>(ix * 2 + cx);
                         mnY = std::min(mnY, cdlodMinY_[cIdx]);
                         mxY = std::max(mxY, cdlodMaxY_[cIdx]);
                     }
                 }
-                size_t idx = static_cast<size_t>(off + iz * dim + ix);
+                size_t idx = static_cast<size_t>(off) + static_cast<size_t>(iz) * static_cast<size_t>(dim) + static_cast<size_t>(ix);
                 cdlodMinY_[idx] = mnY;
                 cdlodMaxY_[idx] = mxY;
             }
@@ -853,6 +877,7 @@ void Terrain::buildCdlodResources(const VulkanContext& ctx) {
     }
     RFE_LOG("Terrain", "CDLOD Quadtree ready (levels 0..%d, %dx%d grid, near=%.2fm/vertex)",
             kCdlodMaxLod, kCdlodGridDim, kCdlodGridDim, nearVertexSpacingM());
+    return true;
 }
 
 void Terrain::selectCdlodNode(VkCommandBuffer cmd, VkPipelineLayout layout, const glm::mat4& viewProj,
@@ -867,7 +892,7 @@ void Terrain::selectCdlodNode(VkCommandBuffer cmd, VkPipelineLayout layout, cons
     int shift = lod - bLvl;
     int bIx = ix >> shift;
     int bIz = iz >> shift;
-    size_t bIdx = static_cast<size_t>(cdlodLevelOffset(bLvl) + bIz * (1 << bLvl) + bIx);
+    size_t bIdx = static_cast<size_t>(cdlodLevelOffset(bLvl)) + static_cast<size_t>(bIz) * (size_t{1} << bLvl) + static_cast<size_t>(bIx);
     glm::vec3 mn(nodeX, cdlodMinY_[bIdx], nodeZ);
     glm::vec3 mx(nodeX + nodeSize, cdlodMaxY_[bIdx], nodeZ + nodeSize);
 

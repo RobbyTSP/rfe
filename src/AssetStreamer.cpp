@@ -9,6 +9,7 @@ AssetStreamer::~AssetStreamer() {
 }
 
 void AssetStreamer::init(uint32_t workerCount) {
+    std::lock_guard<std::mutex> lifeLock(lifecycleMutex_);
     if (running_.load(std::memory_order_acquire)) return;
 
     uint32_t hw = std::thread::hardware_concurrency();
@@ -18,22 +19,31 @@ void AssetStreamer::init(uint32_t workerCount) {
         workerCount = std::clamp(workerCount, 1u, 16u);
     }
 
-    running_.store(true, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lock(jobMutex_);
+        running_.store(true, std::memory_order_release);
+    }
     workers_.reserve(workerCount);
     for (uint32_t i = 0; i < workerCount; ++i) {
         workers_.emplace_back(&AssetStreamer::workerLoop, this);
     }
+    workerCount_.store(static_cast<uint32_t>(workers_.size()), std::memory_order_release);
     RFE_LOG("AssetStreamer", "Started async streaming thread pool (%u worker threads)", workerCount);
 }
 
 void AssetStreamer::shutdown() {
-    if (!running_.exchange(false, std::memory_order_acq_rel)) return;
+    std::lock_guard<std::mutex> lifeLock(lifecycleMutex_);
+    {
+        std::lock_guard<std::mutex> lock(jobMutex_);
+        if (!running_.exchange(false, std::memory_order_acq_rel)) return;
+    }
 
     jobCv_.notify_all();
     for (auto& t : workers_) {
         if (t.joinable()) t.join();
     }
     workers_.clear();
+    workerCount_.store(0, std::memory_order_release);
 
     {
         std::lock_guard<std::mutex> lock(jobMutex_);
@@ -49,14 +59,19 @@ void AssetStreamer::shutdown() {
 
 void AssetStreamer::submit(std::function<void()> job) {
     if (!job) return;
-    if (!running_.load(std::memory_order_acquire)) {
+    bool runInline = false;
+    {
+        std::lock_guard<std::mutex> lock(jobMutex_);
+        if (!running_.load(std::memory_order_acquire)) {
+            runInline = true;
+        } else {
+            jobQueue_.push(std::move(job));
+        }
+    }
+    if (runInline) {
         job();
         completedJobs_.fetch_add(1, std::memory_order_relaxed);
         return;
-    }
-    {
-        std::lock_guard<std::mutex> lock(jobMutex_);
-        jobQueue_.push(std::move(job));
     }
     jobCv_.notify_one();
 }
@@ -85,7 +100,7 @@ uint32_t AssetStreamer::pumpMainThread(uint32_t maxCallbacks) {
 
 StreamerStats AssetStreamer::stats() const {
     StreamerStats s{};
-    s.workerThreads = static_cast<uint32_t>(workers_.size());
+    s.workerThreads = workerCount_.load(std::memory_order_acquire);
     s.activeJobs = activeJobs_.load(std::memory_order_relaxed);
     s.completedJobs = completedJobs_.load(std::memory_order_relaxed);
     {

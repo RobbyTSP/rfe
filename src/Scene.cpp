@@ -79,7 +79,7 @@ void Scene::destroy(const VulkanContext& ctx) {
         }
         ctx.destroyBuffer(instanceBuffers_[i]);
     }
-    batches_.clear();
+    for (auto& frameBatches : batches_) frameBatches.clear();
     scratchBuckets_.clear();
     clearEntities();
     maxInstances_ = 0;
@@ -96,14 +96,12 @@ EntityId Scene::createEntity(const std::string& name) {
 }
 
 void Scene::destroyEntity(EntityId entity) {
-    auto it = aliveEntities_.find(entity);
-    if (it == aliveEntities_.end()) return;
     tags_.remove(entity);
     transforms_.remove(entity);
     meshRenderers_.remove(entity);
     bounds_.remove(entity);
     colliders_.remove(entity);
-    aliveEntities_.erase(it);
+    aliveEntities_.erase(entity);
 }
 
 bool Scene::isAlive(EntityId entity) const {
@@ -122,7 +120,8 @@ void Scene::clearEntities() {
 
 void Scene::prepareInstancedBatches(uint32_t frameIndex, const glm::vec3& cameraPos, const glm::mat4& viewProj) {
     uint32_t fi = frameIndex % static_cast<uint32_t>(VulkanContext::kMaxFramesInFlight);
-    batches_.clear();
+    auto& frameBatches = batches_[fi];
+    frameBatches.clear();
     for (auto& kv : scratchBuckets_) kv.second.clear();
 
     stats_ = {};
@@ -137,6 +136,9 @@ void Scene::prepareInstancedBatches(uint32_t frameIndex, const glm::vec3& camera
     const auto& mrData = meshRenderers_.data();
 
     for (size_t i = 0; i < mrEntities.size(); ++i) {
+        EntityId eid = mrEntities[i];
+        if (!isAlive(eid)) continue;
+
         const auto& mr = mrData[i];
         if (!mr.instanced || !mr.mesh || mr.mesh->indexCount() == 0) continue;
         ++stats_.instancedEntities;
@@ -146,7 +148,6 @@ void Scene::prepareInstancedBatches(uint32_t frameIndex, const glm::vec3& camera
             continue;
         }
 
-        EntityId eid = mrEntities[i];
         const TransformComponent* tr = transforms_.get(eid);
         if (!tr) {
             ++stats_.culledInstances;
@@ -166,7 +167,15 @@ void Scene::prepareInstancedBatches(uint32_t frameIndex, const glm::vec3& camera
         if (const BoundsComponent* b = bounds_.get(eid)) {
             radius = b->boundingRadius;
         } else {
-            float maxScl = std::max({std::abs(tr->scale.x), std::abs(tr->scale.y), std::abs(tr->scale.z), 1.0f});
+            float maxScl = 1.0f;
+            if (tr->useExplicitMatrix) {
+                float sx = glm::length(glm::vec3(worldMat[0]));
+                float sy = glm::length(glm::vec3(worldMat[1]));
+                float sz = glm::length(glm::vec3(worldMat[2]));
+                maxScl = std::max({sx, sy, sz, 1.0f});
+            } else {
+                maxScl = std::max({std::abs(tr->scale.x), std::abs(tr->scale.y), std::abs(tr->scale.z), 1.0f});
+            }
             radius = 2.8f * maxScl;
         }
 
@@ -192,24 +201,25 @@ void Scene::prepareInstancedBatches(uint32_t frameIndex, const glm::vec3& camera
         if (count == 0) break;
 
         std::memcpy(dst + cursor, list.data(), static_cast<size_t>(count) * sizeof(GpuInstanceData));
-        batches_.push_back(InstancedBatch{kv.first, cursor, count});
+        frameBatches.push_back(InstancedBatch{kv.first, cursor, count});
         cursor += count;
     }
 
     stats_.visibleInstances = cursor;
-    stats_.instancedDrawCalls = static_cast<uint32_t>(batches_.size());
+    stats_.instancedDrawCalls = static_cast<uint32_t>(frameBatches.size());
 }
 
 void Scene::renderInstanced(VkCommandBuffer cmd, uint32_t frameIndex) const {
-    if (batches_.empty()) return;
     uint32_t fi = frameIndex % static_cast<uint32_t>(VulkanContext::kMaxFramesInFlight);
+    const auto& frameBatches = batches_[fi];
+    if (frameBatches.empty()) return;
     VkBuffer instBuf = instanceBuffers_[fi].handle;
     if (instBuf == VK_NULL_HANDLE) return;
 
     VkDeviceSize offset = 0;
     vkCmdBindVertexBuffers(cmd, 1, 1, &instBuf, &offset);
 
-    for (const auto& b : batches_) {
+    for (const auto& b : frameBatches) {
         b.mesh->drawInstanced(cmd, b.instanceCount, b.firstInstance);
     }
 }

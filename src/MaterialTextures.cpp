@@ -3,7 +3,9 @@
 #include "rfe/Logger.hpp"
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <fstream>
+#include <functional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -12,9 +14,9 @@ namespace rfe {
 
 namespace {
 
-inline uint32_t hash2iPeriodic(int x, int y, int period, uint32_t seed) {
-    int px = ((x % period) + period) % period;
-    int py = ((y % period) + period) % period;
+inline uint32_t hash2iPeriodicXY(int x, int y, int periodX, int periodY, uint32_t seed) {
+    int px = ((x % periodX) + periodX) % periodX;
+    int py = ((y % periodY) + periodY) % periodY;
     uint32_t h = static_cast<uint32_t>(px) * 374761393u
                + static_cast<uint32_t>(py) * 668265263u
                + seed * 1442695041u;
@@ -22,31 +24,39 @@ inline uint32_t hash2iPeriodic(int x, int y, int period, uint32_t seed) {
     return h ^ (h >> 16u);
 }
 
-inline float hashF(int x, int y, int period, uint32_t seed) {
-    return static_cast<float>(hash2iPeriodic(x, y, period, seed) & 0x00FFFFFFu) * (1.0f / 16777216.0f);
+inline uint32_t hash2iPeriodic(int x, int y, int period, uint32_t seed) {
+    return hash2iPeriodicXY(x, y, period, period, seed);
+}
+
+inline float hashFXY(int x, int y, int periodX, int periodY, uint32_t seed) {
+    return static_cast<float>(hash2iPeriodicXY(x, y, periodX, periodY, seed) & 0x00FFFFFFu) * (1.0f / 16777216.0f);
 }
 
 inline float quintic(float t) {
     return t * t * t * (t * (t * 6.0f - 15.0f) + 10.0f);
 }
 
-// 100% seamless periodic quintic value noise (zero seams, zero straight lines)
-inline float tileNoise(float u, float v, int period, uint32_t seed) {
-    float x = u * static_cast<float>(period);
-    float y = v * static_cast<float>(period);
+// 100% seamless periodic quintic value noise with independent X/Y periods (zero seams, zero straight lines)
+inline float tileNoiseXY(float u, float v, int periodX, int periodY, uint32_t seed) {
+    float x = u * static_cast<float>(periodX);
+    float y = v * static_cast<float>(periodY);
     int ix = static_cast<int>(std::floor(x));
     int iy = static_cast<int>(std::floor(y));
     float fx = x - static_cast<float>(ix);
     float fy = y - static_cast<float>(iy);
     float qx = quintic(fx);
     float qy = quintic(fy);
-    float a = hashF(ix,     iy,     period, seed);
-    float b = hashF(ix + 1, iy,     period, seed);
-    float c = hashF(ix,     iy + 1, period, seed);
-    float d = hashF(ix + 1, iy + 1, period, seed);
+    float a = hashFXY(ix,     iy,     periodX, periodY, seed);
+    float b = hashFXY(ix + 1, iy,     periodX, periodY, seed);
+    float c = hashFXY(ix,     iy + 1, periodX, periodY, seed);
+    float d = hashFXY(ix + 1, iy + 1, periodX, periodY, seed);
     float ab = a + (b - a) * qx;
     float cd = c + (d - c) * qx;
     return ab + (cd - ab) * qy;
+}
+
+inline float tileNoise(float u, float v, int period, uint32_t seed) {
+    return tileNoiseXY(u, v, period, period, seed);
 }
 
 inline float tileRidged(float u, float v, int period, uint32_t seed) {
@@ -57,7 +67,14 @@ inline float tileRidged(float u, float v, int period, uint32_t seed) {
 
 inline uint8_t toU8(float v) {
     float c = std::clamp(v, 0.0f, 1.0f);
-    return static_cast<uint8_t>(c * 255.0f + 0.5f);
+    return static_cast<uint8_t>(std::lround(c * 255.0f));
+}
+
+std::string makeUniqueTempPath(const std::string& targetPath) {
+    static std::atomic<uint64_t> counter{0};
+    uint64_t id = counter.fetch_add(1, std::memory_order_relaxed);
+    size_t tid = std::hash<std::thread::id>{}(std::this_thread::get_id());
+    return targetPath + ".tmp." + std::to_string(tid) + "." + std::to_string(id);
 }
 
 bool loadCache(const std::string& path, uint32_t res, std::vector<uint8_t>& outRgba) {
@@ -73,12 +90,27 @@ bool loadCache(const std::string& path, uint32_t res, std::vector<uint8_t>& outR
 }
 
 void saveCache(const std::string& path, uint32_t res, const std::vector<uint8_t>& rgba) {
-    std::ofstream f(path, std::ios::binary);
-    if (!f) return;
-    uint32_t magic = 0x52464534u;
-    f.write(reinterpret_cast<const char*>(&magic), sizeof(magic));
-    f.write(reinterpret_cast<const char*>(&res), sizeof(res));
-    f.write(reinterpret_cast<const char*>(rgba.data()), static_cast<std::streamsize>(rgba.size()));
+    std::string tmpPath = makeUniqueTempPath(path);
+    bool ok = false;
+    {
+        std::ofstream f(tmpPath, std::ios::binary | std::ios::trunc);
+        if (!f) return;
+        uint32_t magic = 0x52464534u;
+        f.write(reinterpret_cast<const char*>(&magic), sizeof(magic));
+        f.write(reinterpret_cast<const char*>(&res), sizeof(res));
+        f.write(reinterpret_cast<const char*>(rgba.data()), static_cast<std::streamsize>(rgba.size()));
+        f.flush();
+        ok = f.good();
+    }
+    std::error_code ec;
+    if (ok) {
+        std::filesystem::rename(tmpPath, path, ec);
+        if (ec) {
+            std::filesystem::remove(tmpPath, ec);
+        }
+    } else {
+        std::filesystem::remove(tmpPath, ec);
+    }
 }
 
 void buildNormalAndPack(uint32_t res,
@@ -251,7 +283,7 @@ void generateIce4K(uint32_t res, std::vector<uint8_t>& outRgba) {
                                     + std::pow(std::clamp(f3, 0.0f, 1.0f), 6.0f) * 0.25f;
 
                     // Glassy wind-scoured ice flutes & smooth conchoidal crystal facets
-                    float flutes = tileNoise(u + wU * 0.4f, v * 0.5f + wV, 16, 787u) * 0.35f
+                    float flutes = tileNoiseXY(u + wU * 0.4f, v + wV, 16, 8, 787u) * 0.35f
                                  + tileNoise(u, v, 96, 823u) * 0.10f;
                     float bubbles = tileNoise(u, v, 256, 859u) * 0.06f;
 
@@ -294,17 +326,35 @@ bool prepareKtx2Material(const std::string& name, uint32_t res,
 
     outKtx2 = TextureCodec::buildBC7MipChain(res, res, rgba.data());
     if (outKtx2.empty()) return false;
-    if (TextureCodec::saveKtx2(ktxPath, outKtx2)) {
-        RFE_LOG("MaterialTextures", "Saved KTX2/BC7 %ux%u %s cache (%.2f MB | 4:1 vs RGBA8)",
-                res, res, name.c_str(), static_cast<double>(outKtx2.totalBytes()) / (1024.0 * 1024.0));
+    std::string tmpKtxPath = makeUniqueTempPath(ktxPath);
+    if (TextureCodec::saveKtx2(tmpKtxPath, outKtx2)) {
+        std::error_code ec;
+        std::filesystem::rename(tmpKtxPath, ktxPath, ec);
+        if (!ec) {
+            RFE_LOG("MaterialTextures", "Saved KTX2/BC7 %ux%u %s cache (%.2f MB | 4:1 vs RGBA8)",
+                    res, res, name.c_str(), static_cast<double>(outKtx2.totalBytes()) / (1024.0 * 1024.0));
+        } else {
+            std::filesystem::remove(tmpKtxPath, ec);
+        }
+    } else {
+        std::error_code ec;
+        std::filesystem::remove(tmpKtxPath, ec);
     }
     return true;
 }
 
 } // namespace
 
+MaterialTextures::~MaterialTextures() {
+    if (aliveToken_) {
+        aliveToken_->store(false, std::memory_order_release);
+        aliveToken_.reset();
+    }
+}
+
 bool MaterialTextures::init(const VulkanContext& vk, uint32_t resolution) {
     if (resolution < 2) return false;
+    shutdown(vk);
     resolution_ = resolution;
     bc7Active_ = vk.supportsBC7();
     streamedCount_ = 0;
@@ -374,6 +424,7 @@ bool MaterialTextures::init(const VulkanContext& vk, uint32_t resolution) {
 
 bool MaterialTextures::initAsync(const VulkanContext& vk, AssetStreamer& streamer, uint32_t resolution) {
     if (resolution < 2) return false;
+    shutdown(vk);
     // RFE 0.9.7: Automatically adapt PBR texture tier to live Cross-GPU VRAM budget (4K / 2K / 1K)
     const VramBudget vb = vk.queryVramBudget();
     if (vb.recommendedTextureDim > 0 && resolution > vb.recommendedTextureDim) {

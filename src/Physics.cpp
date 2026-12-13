@@ -6,27 +6,30 @@ namespace rfe {
 
 bool Physics::resolveCapsuleVsSphere(glm::dvec3& pos, glm::dvec3& vel, double capRadius,
                                      double capHeight, const SphereObstacle& sph) {
+    double segBotY = pos.y + capRadius;
+    double segTopY = pos.y + std::max(capRadius, capHeight - capRadius);
+    double closestY = std::clamp(static_cast<double>(sph.center.y), segBotY, segTopY);
+
     double dx = pos.x - static_cast<double>(sph.center.x);
+    double dy = closestY - static_cast<double>(sph.center.y);
     double dz = pos.z - static_cast<double>(sph.center.z);
     double minR = capRadius + static_cast<double>(sph.radius);
-    double horizSq = dx * dx + dz * dz;
-    if (horizSq >= minR * minR) return false;
+    double distSq = dx * dx + dy * dy + dz * dz;
+    if (distSq >= minR * minR) return false;
 
-    // Vertical overlap check between player capsule [pos.y .. pos.y + capHeight] and sphere
-    double sphMinY = static_cast<double>(sph.center.y) - static_cast<double>(sph.radius);
-    double sphMaxY = static_cast<double>(sph.center.y) + static_cast<double>(sph.radius);
-    if (pos.y > sphMaxY || (pos.y + capHeight) < sphMinY) return false;
-
-    double dist = std::sqrt(horizSq);
+    double dist = std::sqrt(distSq);
     double nx = (dist > 1e-5) ? (dx / dist) : 1.0;
+    double ny = (dist > 1e-5) ? (dy / dist) : 0.0;
     double nz = (dist > 1e-5) ? (dz / dist) : 0.0;
     double push = minR - dist;
     pos.x += nx * push;
+    pos.y += ny * push;
     pos.z += nz * push;
 
-    double vn = vel.x * nx + vel.z * nz;
+    double vn = vel.x * nx + vel.y * ny + vel.z * nz;
     if (vn < 0.0) {
         vel.x -= nx * vn;
+        vel.y -= ny * vn;
         vel.z -= nz * vn;
     }
     return true;
@@ -36,7 +39,7 @@ bool Physics::resolveCapsuleVsOBB(glm::dvec3& pos, glm::dvec3& vel, double capRa
                                   double capHeight, const BoxObstacle& box) {
     double dx = pos.x - static_cast<double>(box.center.x);
     double dz = pos.z - static_cast<double>(box.center.z);
-    double maxR = static_cast<double>(std::max(box.halfExtents.x, box.halfExtents.z)) + capRadius + 0.5;
+    double maxR = std::hypot(static_cast<double>(box.halfExtents.x), static_cast<double>(box.halfExtents.z)) + capRadius;
     if (std::abs(dx) > maxR || std::abs(dz) > maxR) return false;
 
     double boxMinY = static_cast<double>(box.center.y) - static_cast<double>(box.halfExtents.y);
@@ -80,6 +83,7 @@ bool Physics::resolveCapsuleVsOBB(glm::dvec3& pos, glm::dvec3& vel, double capRa
 
 bool Physics::findNearestFixedRope(const glm::dvec3& pos, const std::vector<FixedRopeSegment>& ropes,
                                    float maxDist, glm::vec3& outClosestPt, glm::vec3& outUpDir) {
+    if (maxDist <= 0.0f) return false;
     glm::vec3 p(static_cast<float>(pos.x), static_cast<float>(pos.y) + 1.0f, static_cast<float>(pos.z));
     float bestDistSq = maxDist * maxDist;
     bool found = false;

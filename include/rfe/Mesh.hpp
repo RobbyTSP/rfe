@@ -17,6 +17,28 @@ public:
     Mesh() = default;
     ~Mesh() = default;
 
+    Mesh(const Mesh&) = delete;
+    Mesh& operator=(const Mesh&) = delete;
+
+    Mesh(Mesh&& other) noexcept
+        : vbo_(other.vbo_), ebo_(other.ebo_), indexCount_(other.indexCount_) {
+        other.vbo_ = {};
+        other.ebo_ = {};
+        other.indexCount_ = 0;
+    }
+
+    Mesh& operator=(Mesh&& other) noexcept {
+        if (this != &other) {
+            vbo_ = other.vbo_;
+            ebo_ = other.ebo_;
+            indexCount_ = other.indexCount_;
+            other.vbo_ = {};
+            other.ebo_ = {};
+            other.indexCount_ = 0;
+        }
+        return *this;
+    }
+
     bool upload(const VulkanContext& ctx, const std::vector<MeshVertex>& verts, const std::vector<uint32_t>& indices);
     void destroy(const VulkanContext& ctx);
     void draw(VkCommandBuffer cmd) const;

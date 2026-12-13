@@ -117,8 +117,8 @@ bool Gamepad::tryOpenDevice(const std::string& path) {
     ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(keyBits)), keyBits);
     ioctl(fd, EVIOCGBIT(EV_ABS, sizeof(absBits)), absBits);
 
-    // Real gamepads expose BTN_GAMEPAD (BTN_SOUTH / BTN_A) or BTN_TRIGGER + ABS_X & ABS_Y
-    bool isGamepad = (testBit(keyBits, BTN_SOUTH) || testBit(keyBits, BTN_GAMEPAD) || testBit(keyBits, BTN_JOYSTICK))
+    // Real gamepads expose BTN_GAMEPAD (BTN_SOUTH / BTN_A) or BTN_JOYSTICK + ABS_X & ABS_Y
+    bool isGamepad = (testBit(keyBits, BTN_SOUTH) || testBit(keyBits, BTN_JOYSTICK))
                   && testBit(absBits, ABS_X) && testBit(absBits, ABS_Y);
     if (!isGamepad) {
         close(fd);
@@ -127,6 +127,7 @@ bool Gamepad::tryOpenDevice(const std::string& path) {
 
     char devName[128] = "Linux evdev Gamepad";
     ioctl(fd, EVIOCGNAME(sizeof(devName)), devName);
+    devName[sizeof(devName) - 1] = '\0';
 
     auto readAbs = [&](int code, AxisCalib& outCal) {
         outCal = {};
@@ -180,14 +181,20 @@ bool Gamepad::tryOpenDevice(const std::string& path) {
 
 float Gamepad::normalizeAxisSigned(int32_t raw, const AxisCalib& cal) const {
     if (!cal.valid || cal.maxVal <= cal.minVal) return 0.0f;
-    float mid = 0.5f * static_cast<float>(cal.minVal + cal.maxVal);
-    float halfSpan = 0.5f * static_cast<float>(cal.maxVal - cal.minVal);
-    return std::clamp((static_cast<float>(raw) - mid) / halfSpan, -1.0f, 1.0f);
+    const double minD = static_cast<double>(cal.minVal);
+    const double maxD = static_cast<double>(cal.maxVal);
+    const double rawD = static_cast<double>(raw);
+    const double mid = 0.5 * (minD + maxD);
+    const double halfSpan = 0.5 * (maxD - minD);
+    return static_cast<float>(std::clamp((rawD - mid) / halfSpan, -1.0, 1.0));
 }
 
 float Gamepad::normalizeAxisTrigger(int32_t raw, const AxisCalib& cal) const {
     if (!cal.valid || cal.maxVal <= cal.minVal) return 0.0f;
-    return std::clamp(static_cast<float>(raw - cal.minVal) / static_cast<float>(cal.maxVal - cal.minVal), 0.0f, 1.0f);
+    const double minD = static_cast<double>(cal.minVal);
+    const double maxD = static_cast<double>(cal.maxVal);
+    const double rawD = static_cast<double>(raw);
+    return static_cast<float>(std::clamp((rawD - minD) / (maxD - minD), 0.0, 1.0));
 }
 
 void Gamepad::poll(float dt) {
@@ -210,9 +217,15 @@ void Gamepad::poll(float dt) {
     while (true) {
         ssize_t n = read(fd_, &ev, sizeof(ev));
         if (n < 0) {
+            if (errno == EINTR) continue;
             if (errno == EAGAIN || errno == EWOULDBLOCK) break;
             // Device unplugged or I/O error
             RFE_LOG("Gamepad", "Controller '%s' disconnected", state_.name.c_str());
+            disconnect();
+            return;
+        }
+        if (n == 0) {
+            RFE_LOG("Gamepad", "Controller '%s' disconnected (EOF)", state_.name.c_str());
             disconnect();
             return;
         }
@@ -321,11 +334,14 @@ void Gamepad::stopRumble() {
 }
 
 bool Gamepad::isButtonDown(GamepadButton b) const {
-    return state_.buttons[static_cast<size_t>(b)];
+    const size_t idx = static_cast<size_t>(b);
+    if (idx >= state_.buttons.size()) return false;
+    return state_.buttons[idx];
 }
 
 bool Gamepad::wasButtonPressed(GamepadButton b) const {
-    size_t idx = static_cast<size_t>(b);
+    const size_t idx = static_cast<size_t>(b);
+    if (idx >= state_.buttons.size()) return false;
     return state_.buttons[idx] && !state_.prevButtons[idx];
 }
 

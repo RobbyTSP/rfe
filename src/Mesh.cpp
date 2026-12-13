@@ -504,8 +504,8 @@ void addEllipsoid(std::vector<MeshVertex>& verts, std::vector<uint32_t>& indices
             uint32_t b = a + 1;
             uint32_t c = base + (st + 1) * (slices + 1) + sl;
             uint32_t d = c + 1;
-            indices.push_back(a); indices.push_back(c); indices.push_back(b);
-            indices.push_back(b); indices.push_back(c); indices.push_back(d);
+            indices.push_back(a); indices.push_back(b); indices.push_back(c);
+            indices.push_back(b); indices.push_back(d); indices.push_back(c);
         }
     }
 }
@@ -533,8 +533,8 @@ void addTorusY(std::vector<MeshVertex>& verts, std::vector<uint32_t>& indices,
             uint32_t b = a + 1;
             uint32_t c = base + (i + 1) * (minSegs + 1) + j;
             uint32_t d = c + 1;
-            indices.push_back(a); indices.push_back(c); indices.push_back(b);
-            indices.push_back(b); indices.push_back(c); indices.push_back(d);
+            indices.push_back(a); indices.push_back(b); indices.push_back(c);
+            indices.push_back(b); indices.push_back(d); indices.push_back(c);
         }
     }
 }
@@ -876,8 +876,8 @@ Mesh Mesh::createRockBoulder(const VulkanContext& ctx, float radius, uint32_t se
             uint32_t b = a + 1;
             uint32_t c = (st + 1) * (kSlices + 1) + sl;
             uint32_t d = c + 1;
-            indices.push_back(a); indices.push_back(c); indices.push_back(b);
-            indices.push_back(b); indices.push_back(c); indices.push_back(d);
+            indices.push_back(a); indices.push_back(b); indices.push_back(c);
+            indices.push_back(b); indices.push_back(d); indices.push_back(c);
         }
     }
 
